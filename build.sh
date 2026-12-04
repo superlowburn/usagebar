@@ -1,0 +1,72 @@
+#!/bin/bash
+# Builds UsageBar.app from source with one command.
+#   ./build.sh            -> dist/UsageBar.app
+#   ./build.sh --install  -> also copies it to ~/Applications and launches it
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+APP_NAME="UsageBar"
+CONFIG="release"
+DIST="dist"
+APP="$DIST/$APP_NAME.app"
+BUNDLE_ID="dev.usagebar.app"
+
+echo "==> swift build -c $CONFIG"
+swift build -c "$CONFIG" --product UsageBar
+
+BIN=".build/$CONFIG/UsageBar"
+[ -x "$BIN" ] || { echo "error: $BIN not found"; exit 1; }
+
+echo "==> assembling $APP"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
+
+# SwiftPM resource bundle (holds pricing.json)
+for bundle in ".build/$CONFIG"/*.bundle; do
+    [ -e "$bundle" ] || continue
+    cp -R "$bundle" "$APP/Contents/Resources/"
+done
+# Also put pricing.json at the top of Resources so it is easy to find and edit.
+cp "Sources/UsageBarCore/Resources/pricing.json" "$APP/Contents/Resources/pricing.json"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleExecutable</key><string>$APP_NAME</string>
+    <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>$APP_NAME</string>
+    <key>CFBundleDisplayName</key><string>UsageBar</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSHumanReadableCopyright</key><string>Local build. Reads Claude Code and Codex usage only.</string>
+</dict>
+</plist>
+PLIST
+
+echo "==> ad-hoc codesign"
+codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || {
+    echo "warning: ad-hoc codesign failed; app may still run locally"
+}
+codesign --verify --deep --strict "$APP" >/dev/null 2>&1 && echo "    signature OK"
+
+echo "built $APP"
+
+if [ "${1:-}" = "--install" ]; then
+    DEST="$HOME/Applications"
+    mkdir -p "$DEST"
+    echo "==> installing to $DEST/$APP_NAME.app"
+    rm -rf "$DEST/$APP_NAME.app"
+    cp -R "$APP" "$DEST/$APP_NAME.app"
+    echo "==> launching"
+    open "$DEST/$APP_NAME.app"
+fi
