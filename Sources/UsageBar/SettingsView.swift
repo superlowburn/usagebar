@@ -19,7 +19,7 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                Text("Icon only is the default: the menu bar shows just the UsageBar icon. Pick a text mode to put the tightest Claude and Codex window (labelled 5h or 7d), today\u{2019}s tokens or today\u{2019}s estimated cost next to it. Details are always in the popover.")
+                Text("Choose a text mode to show quota left for Claude, Codex and Gemini, today’s tokens, or today’s estimated cost.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -53,6 +53,48 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Gemini") {
+                HStack(spacing: 8) {
+                    if store.hasKey(.gemini) {
+                        Button("Reconnect from Chrome") {
+                            store.connectGeminiFromChrome()
+                        }
+                        .disabled(store.isConnectingGemini)
+                    } else {
+                        Button("Connect from Chrome") {
+                            store.connectGeminiFromChrome()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(store.isConnectingGemini)
+                    }
+                    if store.isConnectingGemini {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Spacer()
+                    Link("Open Gemini Usage Limits", destination: GeminiWebClient.usagePage)
+                }
+                if let status = store.geminiConnectStatus {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(store.isConnectingGemini ? Color.secondary : Color.green)
+                }
+                if let error = store.geminiConnectError {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(error).font(.caption).foregroundStyle(.red)
+                        if store.geminiNeedsPrivacyAccess {
+                            Button("Open Privacy & Security Settings") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                KeyField(kind: .gemini, store: store, savedNote: $savedNote)
+            }
+
             Section("API keys") {
                 KeyField(kind: .minimax, store: store, savedNote: $savedNote)
                 KeyField(kind: .deepseek, store: store, savedNote: $savedNote)
@@ -67,6 +109,7 @@ struct SettingsView: View {
             Section("Sources") {
                 LabeledContent("Claude", value: claudeStatus)
                 LabeledContent("Codex", value: codexStatus)
+                LabeledContent("Gemini", value: geminiStatus)
                 LabeledContent("MiniMax", value: minimaxStatus)
                 LabeledContent("DeepSeek", value: deepseekStatus)
                 Text("Claude uses the OAuth token Claude Code keeps in Keychain; Codex uses ~/.codex/auth.json. Both calls are read-only.")
@@ -119,6 +162,12 @@ struct SettingsView: View {
         return "\(quota.source.label)\(quota.planName.map { " (\($0))" } ?? "") · \(Format.relative(quota.fetchedAt))"
     }
 
+    private var geminiStatus: String {
+        guard let quota = store.snapshot.quotas[.gemini] else { return "not connected" }
+        if quota.windows.isEmpty { return quota.error ?? "not connected" }
+        return "live · \(Format.relative(quota.fetchedAt))"
+    }
+
     private var minimaxStatus: String {
         guard let quota = store.snapshot.quotas[.minimax] else { return "checking…" }
         if quota.windows.isEmpty { return quota.error ?? "no windows" }
@@ -151,25 +200,28 @@ struct KeyField: View {
                 Spacer()
             }
             HStack(spacing: 6) {
-                SecureField("Paste key", text: $value)
+                SecureField(kind == .gemini ? "Paste Cookie header" : "Paste key", text: $value)
                     .textFieldStyle(.roundedBorder)
-                Button("Save") {
-                    let ok = store.saveKey(value, for: kind)
-                    if ok {
-                        value = ""
-                        configured = store.hasKey(kind)
-                        failure = nil
-                        savedNote = "\(kind.title) stored in Keychain"
-                    } else {
-                        failure = "Could not save the key to Keychain"
+                if kind == .gemini {
+                    Button("Use Copied Request") {
+                        let copied = NSPasteboard.general.string(forType: .string) ?? ""
+                        guard let cookies = GeminiWebClient.sessionCookies(from: copied) else {
+                            failure = "Copy a Gemini batchexecute request as cURL first."
+                            return
+                        }
+                        save(cookies)
                     }
+                }
+                Button("Save") {
+                    save(value)
                 }
                 .disabled(value.trimmingCharacters(in: .whitespaces).isEmpty)
                 Button("Remove") {
                     store.removeKey(kind)
                     configured = store.hasKey(kind)
                     value = ""
-                    savedNote = "\(kind.title) removed"
+                    failure = configured ? "Could not remove from Keychain" : nil
+                    if !configured { savedNote = "\(kind.title) removed" }
                 }
                 .disabled(!configured)
             }
@@ -180,5 +232,24 @@ struct KeyField: View {
         }
         .padding(.vertical, 2)
         .onAppear { configured = store.hasKey(kind) }
+        .onChange(of: store.isConnectingGemini) { _, _ in
+            if kind == .gemini { configured = store.hasKey(.gemini) }
+        }
+        .onChange(of: store.geminiConnectStatus) { _, _ in
+            if kind == .gemini { configured = store.hasKey(.gemini) }
+        }
+    }
+
+    private func save(_ credential: String) {
+        guard store.saveKey(credential, for: kind) else {
+            failure = kind == .gemini && GeminiWebClient.sessionCookies(from: credential) == nil
+                ? "Paste a Gemini Cookie header containing __Secure-1PSID."
+                : "Could not save to Keychain"
+            return
+        }
+        value = ""
+        configured = store.hasKey(kind)
+        failure = nil
+        savedNote = "\(kind.title) stored in Keychain"
     }
 }

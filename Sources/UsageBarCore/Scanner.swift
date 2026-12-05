@@ -246,7 +246,7 @@ public enum Scanner {
 
         func handleLine(_ line: String) {
             switch provider {
-            case .deepseek, .minimax:
+            case .deepseek, .minimax, .gemini:
                 return
             case .claude:
                 guard let record = ClaudeLog.record(fromLine: line) else { return }

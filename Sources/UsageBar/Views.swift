@@ -6,6 +6,7 @@ enum ProviderTheme {
         switch kind {
         case .claude: return Color(red: 0.85, green: 0.45, blue: 0.25)
         case .codex: return Color(red: 0.10, green: 0.65, blue: 0.50)
+        case .gemini: return Color(red: 0.26, green: 0.57, blue: 0.95)
         case .minimax: return Color(red: 0.60, green: 0.35, blue: 0.90)
         case .deepseek: return Color(red: 0.25, green: 0.45, blue: 0.95)
         }
@@ -15,6 +16,7 @@ enum ProviderTheme {
         switch kind {
         case .claude: return "C"
         case .codex: return "X"
+        case .gemini: return "G"
         case .minimax: return "M"
         case .deepseek: return "D"
         }
@@ -58,10 +60,26 @@ struct MenuBarLabelView: View {
 struct PopoverView: View {
     @ObservedObject var store: UsageStore
     var openSettings: () -> Void = {}
+    var heightLimit: CGFloat?
     @State private var period: Period = .today
     @State private var expanded: Set<ProviderKind> = []
 
     var body: some View {
+        Group {
+            if let heightLimit {
+                ViewThatFits(in: .vertical) {
+                    content.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { content }
+                }
+                .frame(maxHeight: heightLimit)
+            } else {
+                content
+            }
+        }
+        .frame(width: 384)
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             TimelineView(.periodic(from: .now, by: 15)) { context in
@@ -69,12 +87,7 @@ struct PopoverView: View {
             }
             Divider()
             usageSection
-            Divider()
             footer
-        }
-        .frame(width: 384)
-        .onAppear {
-            store.refresh(reason: "popover")
         }
     }
 
@@ -86,9 +99,10 @@ struct PopoverView: View {
                 ProgressView().controlSize(.small)
             }
             Spacer()
-            Text(Format.relative(store.snapshot.quotas[.claude]?.fetchedAt))
+            Text(Format.relative(store.snapshot.scannedAt))
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
+                .help("Last local scan · \(store.snapshot.fileCount) log files")
             Button {
                 store.reloadPricing()
                 store.refresh(reason: "manual")
@@ -116,17 +130,18 @@ struct PopoverView: View {
             .help("Settings")
         }
         .padding(.horizontal, 14)
-        .padding(.top, 12)
+        .padding(.top, 8)
         .padding(.bottom, 8)
     }
 
     private func cardStack(now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach([ProviderKind.claude, .codex, .minimax]) { kind in
+        let totals = store.totals(for: period)
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach([ProviderKind.claude, .codex, .gemini, .minimax]) { kind in
                 QuotaCardView(
                     kind: kind,
                     quota: store.snapshot.quotas[kind],
-                    detail: store.totals(for: period).first { $0.kind == kind },
+                    detail: totals.first { $0.kind == kind },
                     period: period,
                     symbol: store.currencySymbol,
                     now: now,
@@ -143,41 +158,30 @@ struct PopoverView: View {
             )
         }
         .padding(.horizontal, 14)
-        .padding(.bottom, 12)
+        .padding(.bottom, 6)
     }
 
     private var usageSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Local logs · estimated")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Picker("Period", selection: $period) {
-                    ForEach(Period.allCases) { p in
-                        Text(p.title).tag(p)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .frame(width: 210)
-            }
+        HStack(spacing: 8) {
             combinedUsageLine
-            Text("Quota comes from each provider's own usage API; tokens and cost are read from local Claude Code and Codex logs and priced with your pricing.json.")
-                .font(.system(size: 9))
-                .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Picker("Period", selection: $period) {
+                ForEach(Period.allCases) { p in
+                    Text(p.title).tag(p)
+                }
+            }
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 6)
     }
 
     private var combinedUsageLine: some View {
         let combined = Aggregator.combined(store.totals(for: period))
-        let label = period == .today ? "Today" : period.title
         return HStack(spacing: 6) {
-            Text("\(label): \(Format.tokens(combined.tokens.total)) tokens")
+            Text("\(Format.tokens(combined.tokens.total)) tokens")
                 .font(.system(size: 11, weight: .medium))
                 .monospacedDigit()
             Text("·").foregroundStyle(.tertiary)
@@ -185,26 +189,18 @@ struct PopoverView: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-            Spacer()
         }
+        .help("Claude Code and Codex local logs · estimated cost")
     }
 
     private var footer: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text("Scanned \(Format.relative(store.snapshot.scannedAt))")
-                if store.isScanning { Text("· scanning") }
-                Spacer()
-                Text("\(store.snapshot.fileCount) log files")
-            }
-            .font(.system(size: 10))
-            .foregroundStyle(.secondary)
-
-            let unpriced = Aggregator.unpricedModels(store.totals(for: period))
+        let unpriced = Aggregator.unpricedModels(store.totals(for: period))
+        return VStack(alignment: .leading, spacing: 3) {
             if !unpriced.isEmpty {
-                Text("Unpriced model(s) using default rates: \(unpriced.joined(separator: ", "))")
+                Text("Default pricing for \(unpriced.count) \(unpriced.count == 1 ? "model" : "models")")
                     .font(.system(size: 10))
                     .foregroundStyle(.orange)
+                    .help(unpriced.joined(separator: ", "))
             }
             if let error = store.lastError {
                 Text(error)
@@ -214,7 +210,7 @@ struct PopoverView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.bottom, !unpriced.isEmpty || store.lastError != nil ? 6 : 0)
     }
 
     private func toggle(_ kind: ProviderKind) {
@@ -238,13 +234,8 @@ struct QuotaCardView: View {
     let openSettings: () -> Void
     let toggle: () -> Void
 
-    private var needsKey: Bool {
-        guard let quota else { return false }
-        return quota.windows.isEmpty && quota.error == "Add key in Settings"
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             titleRow
             if let quota, !quota.windows.isEmpty {
                 ForEach(quota.windows) { window in
@@ -256,8 +247,9 @@ struct QuotaCardView: View {
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else if needsKey {
-                addKeyRow
+            } else if let error = quota?.error,
+                      kind == .gemini || error == "Add key in Settings" {
+                connectionRow(error)
             } else if let quota, let error = quota.error {
                 Text(error)
                     .font(.system(size: 10))
@@ -268,10 +260,13 @@ struct QuotaCardView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
-            localLine
-            if isExpanded { breakdown }
+            if hasLocalLogs {
+                localLine
+                if isExpanded { breakdown }
+            }
         }
-        .padding(10)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.045)))
     }
 
@@ -283,7 +278,7 @@ struct QuotaCardView: View {
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(ProviderTheme.color(for: kind))
             }
-            .frame(width: 20, height: 20)
+            .frame(width: 17, height: 17)
 
             Text(kind.displayName)
                 .font(.system(size: 12, weight: .semibold))
@@ -298,18 +293,19 @@ struct QuotaCardView: View {
             }
             Spacer()
             if let quota, quota.hasWindows {
-                Text(quota.isLive ? "live" : quota.source.label)
+                Text(quota.error != nil ? "stale" : quota.source.label)
                     .font(.system(size: 9))
                     .foregroundStyle(quota.isLive ? Color.secondary : Color.orange)
             }
         }
     }
 
-    private var addKeyRow: some View {
+    private func connectionRow(_ message: String) -> some View {
         HStack(spacing: 6) {
-            Text("Add key in Settings")
+            Text(message)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button("Settings…", action: openSettings)
                 .controlSize(.mini)
@@ -319,33 +315,23 @@ struct QuotaCardView: View {
 
     private func windowRow(_ window: QuotaWindow) -> some View {
         let color = ProviderTheme.severity(window.leftPercent)
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(window.displayLabel)
-                    .font(.system(size: 11))
+        return HStack(spacing: 8) {
+            Text(window.displayLabel)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            if let reset = window.resetsAt {
+                let countdown = Countdown.short(until: reset, now: now)
+                Text("Resets in \(countdown)")
                     .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(QuotaSummary.percentText(window.leftPercent)) left")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(color)
-                    .monospacedDigit()
+                    .help(reset.formatted(date: .abbreviated, time: .shortened))
             }
-            ProgressView(value: min(max(window.usedPercent / 100, 0), 1))
-                .progressViewStyle(.linear)
-                .tint(color)
-            HStack {
-                if let resets = window.resetsAt {
-                    Text("resets in \(Countdown.short(until: resets, now: now))")
-                        .monospacedDigit()
-                    Spacer()
-                    Text(resets.formatted(.dateTime.weekday(.abbreviated).hour().minute()))
-                } else {
-                    Text("reset time unknown")
-                }
-            }
-            .font(.system(size: 9))
-            .foregroundStyle(.tertiary)
+            Text("\(QuotaSummary.percentText(window.leftPercent)) left")
+                .fontWeight(.semibold)
+                .foregroundStyle(color)
+                .frame(minWidth: 63, alignment: .trailing)
         }
+        .font(.system(size: 11))
+        .monospacedDigit()
     }
 
     private var localLine: some View {
@@ -382,7 +368,7 @@ struct QuotaCardView: View {
     }
 
     private var breakdown: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             if let detail, detail.hasActivity {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 2) {
                     GridRow {
@@ -447,7 +433,7 @@ struct BalanceCardView: View {
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(ProviderTheme.color(for: .deepseek))
                 }
-                .frame(width: 20, height: 20)
+                .frame(width: 17, height: 17)
                 Text("DeepSeek")
                     .font(.system(size: 12, weight: .semibold))
                 Text("prepaid")
@@ -457,31 +443,19 @@ struct BalanceCardView: View {
                     .background(Capsule().fill(ProviderTheme.color(for: .deepseek).opacity(0.16)))
                     .foregroundStyle(ProviderTheme.color(for: .deepseek))
                 Spacer()
-                if let balance {
-                    Text(balance.error == nil ? "live" : "stale")
-                        .font(.system(size: 9))
-                        .foregroundStyle(balance.error == nil ? Color.secondary : Color.orange)
+                if let balance, balance.error == nil || balance.error == "Add key in Settings" {
+                    Text("\(balance.symbol)\(String(format: "%.2f", balance.total))")
+                        .font(.system(size: 12, weight: .semibold))
+                        .monospacedDigit()
+                        .accessibilityLabel("Balance \(balance.symbol)\(String(format: "%.2f", balance.total))")
                 }
             }
 
-            if let balance, balance.error == nil || balance.error == "Add key in Settings" {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(balance.symbol)\(String(format: "%.2f", balance.total))")
-                        .font(.system(size: 20, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                    Text("balance")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
-                Text("Money left on a pay-per-token account — not a quota percentage")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.tertiary)
-                if let burn {
-                    Text(burnText(burn, symbol: balance.symbol))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
+            if let balance, let burn, balance.error == nil {
+                Text(burnText(burn, symbol: balance.symbol))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
 
             if let balance, let error = balance.error, error != "Add key in Settings" {
@@ -502,7 +476,8 @@ struct BalanceCardView: View {
                 }
             }
         }
-        .padding(10)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.045)))
     }
 

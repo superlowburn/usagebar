@@ -80,7 +80,7 @@ enum ScreenshotRenderer {
         host.appearance = NSAppearance(named: .aqua)
         host.frame = NSRect(x: 0, y: 0, width: 384, height: 200)
         host.layoutSubtreeIfNeeded()
-        let fitted = NSSize(width: 384, height: max(604, host.fittingSize.height))
+        let fitted = NSSize(width: 384, height: ceil(host.fittingSize.height))
         host.frame = NSRect(origin: .zero, size: fitted)
         host.layoutSubtreeIfNeeded()
         host.displayIfNeeded()

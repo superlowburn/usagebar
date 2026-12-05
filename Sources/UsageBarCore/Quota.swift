@@ -81,6 +81,10 @@ public enum QuotaCache {
         guard quota.hasWindows, let data = try? JSONEncoder().encode(quota) else { return }
         UserDefaults.standard.set(data, forKey: key(quota.provider))
     }
+
+    public static func remove(_ kind: ProviderKind) {
+        UserDefaults.standard.removeObject(forKey: key(kind))
+    }
 }
 
 public enum QuotaSource: String, Codable, Equatable, Sendable {

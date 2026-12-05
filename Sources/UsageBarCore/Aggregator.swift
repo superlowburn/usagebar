@@ -107,9 +107,9 @@ public enum QuotaSummary {
         left < 10 ? String(format: "%.1f%%", left) : String(format: "%.0f%%", left)
     }
 
-    public static func menuBarText(claude: PlanQuota?, codex: PlanQuota?) -> String {
+    public static func menuBarText(claude: PlanQuota?, codex: PlanQuota?, gemini: PlanQuota? = nil) -> String {
         var parts: [String] = []
-        for (letter, quota) in [("C", claude), ("X", codex)] {
+        for (letter, quota) in [("C", claude), ("X", codex), ("G", gemini)] {
             guard let quota, let window = quota.tightest else { continue }
             parts.append("\(letter) \(tag(window)) \(percentText(window.leftPercent))")
         }
@@ -117,9 +117,10 @@ public enum QuotaSummary {
         return parts.joined(separator: " · ")
     }
 
-    public static func tooltip(claude: PlanQuota?, codex: PlanQuota?) -> String {
+    public static func tooltip(claude: PlanQuota?, codex: PlanQuota?, gemini: PlanQuota? = nil) -> String {
         var lines: [String] = ["UsageBar — quota left"]
-        for quota in [claude, codex].compactMap({ $0 }) {
+        for quota in [claude, codex, gemini].compactMap({ $0 }) {
+            if quota.provider == .gemini && quota.error == GeminiWebClient.missingSession { continue }
             let plan = quota.planName.map { " (\($0))" } ?? ""
             lines.append("\(quota.provider.displayName)\(plan):")
             for window in quota.windows {
