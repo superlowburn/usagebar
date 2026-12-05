@@ -19,7 +19,8 @@ var quotas: [ProviderKind: PlanQuota] = [:]
 if !skipQuota {
     quotas[.claude] = await ClaudeQuotaClient.fetch()
     quotas[.codex] = await CodexQuotaClient.fetch(fallback: report.cache.codexQuota)
-    for kind in [ProviderKind.claude, .codex] {
+    quotas[.gemini] = await GeminiWebClient.fetch(cookieHeader: ProviderKeys.load(.gemini))
+    for kind in [ProviderKind.claude, .codex, .gemini] {
         guard let quota = quotas[kind] else { continue }
         print("\n[quota \(kind.rawValue)] source=\(quota.source.label) plan=\(quota.planName ?? "-") at=\(quota.fetchedAt)")
         for w in quota.windows {
@@ -28,7 +29,7 @@ if !skipQuota {
         }
         if let e = quota.error { print("  error: \(e)") }
     }
-    print("\nmenu bar: \(QuotaSummary.menuBarText(claude: quotas[.claude], codex: quotas[.codex]))")
+    print("\nmenu bar: \(QuotaSummary.menuBarText(claude: quotas[.claude], codex: quotas[.codex], gemini: quotas[.gemini]))")
 }
 
 for period in Period.allCases {

@@ -48,7 +48,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSHumanReadableCopyright</key><string>Local build. Reads Claude Code and Codex usage only.</string>
+    <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Steve Mallett</string>
 </dict>
 </plist>
 PLIST

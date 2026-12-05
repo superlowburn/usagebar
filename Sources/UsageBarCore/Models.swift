@@ -59,6 +59,7 @@ public struct BucketKey: Hashable, Codable, Sendable {
 public enum ProviderKind: String, CaseIterable, Codable, Identifiable, Sendable {
     case claude
     case codex
+    case gemini
     case minimax
     case deepseek
 
@@ -68,14 +69,13 @@ public enum ProviderKind: String, CaseIterable, Codable, Identifiable, Sendable 
         switch self {
         case .claude: return "Claude"
         case .codex: return "Codex"
+        case .gemini: return "Gemini"
         case .minimax: return "MiniMax"
         case .deepseek: return "DeepSeek"
         }
     }
 
-    /// Claude and Codex expose 5-hour/weekly subscription windows; MiniMax has M
-    /// Plan windows; DeepSeek is a prepaid balance.
-    public var isSubscription: Bool { self == .claude || self == .codex || self == .minimax }
+    public var isSubscription: Bool { self != .deepseek }
 }
 
 public enum Period: String, CaseIterable, Identifiable, Sendable {

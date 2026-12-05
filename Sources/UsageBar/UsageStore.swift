@@ -48,12 +48,17 @@ final class UsageStore: ObservableObject {
     @Published private(set) var balances: [ProviderKind: BalanceReading] = [:]
     @Published private(set) var burn: BurnEstimate?
     @Published private(set) var balanceHistory = BalanceHistory.load()
+    @Published private(set) var isConnectingGemini = false
+    @Published private(set) var geminiConnectError: String?
+    @Published private(set) var geminiConnectStatus: String?
+    @Published private(set) var geminiNeedsPrivacyAccess = false
 
     let settings = AppSettings()
     private var timer: Timer?
     private var cancellables = Set<AnyCancellable>()
     private var lastQuotaFetch: Date?
     private var quotaBackoffUntil: Date?
+    private var geminiSessionChanged = false
 
     private init() {
         let loaded = Pricing.load()
@@ -96,6 +101,8 @@ final class UsageStore: ObservableObject {
         let cooldown = Date().timeIntervalSince(lastQuotaFetch ?? .distantPast) < 120
             || Date() < (quotaBackoffUntil ?? .distantPast)
         let existingQuotas = snapshot.quotas
+        let refreshGemini = geminiSessionChanged || !cooldown
+        geminiSessionChanged = false
         Task.detached(priority: .utility) {
             let report = Scanner.scan(previous: previous)
             if report.cache.scannedAt != nil {
@@ -103,6 +110,9 @@ final class UsageStore: ObservableObject {
             }
             var quotas: [ProviderKind: PlanQuota] = [:]
             var deepseekBalance: BalanceReading?
+            async let geminiQuota = refreshGemini
+                ? GeminiWebClient.fetch(cookieHeader: ProviderKeys.load(.gemini))
+                : nil
             if cooldown {
                 quotas[.claude] = QuotaCache.load(.claude)
                 quotas[.codex] = QuotaCache.load(.codex)
@@ -116,13 +126,17 @@ final class UsageStore: ObservableObject {
                 quotas[.codex] = await codexQuota
                 quotas[.minimax] = await minimaxQuota
             }
+            quotas[.gemini] = await geminiQuota
             let loaded = Pricing.load()
+            let fetchedQuotas = quotas
+            let fetchedBalance = deepseekBalance
 
             await MainActor.run {
                 var snapshot = UsageSnapshot()
                 snapshot.activities = report.providers
                 for kind in ProviderKind.allCases {
-                    guard let fresh = quotas[kind] else {
+                    if kind == .gemini && self.geminiSessionChanged { continue }
+                    guard let fresh = fetchedQuotas[kind] else {
                         snapshot.quotas[kind] = existingQuotas[kind]
                         continue
                     }
@@ -144,12 +158,13 @@ final class UsageStore: ObservableObject {
                 snapshot.error = report.error
                 if !cooldown {
                     self.lastQuotaFetch = Date()
-                    let limited = quotas.values.contains { ($0.error ?? "").contains("429") }
-                    self.quotaBackoffUntil = limited ? Date().addingTimeInterval(15 * 60) : nil
+                }
+                if fetchedQuotas.values.contains(where: { ($0.error ?? "").contains("429") }) {
+                    self.quotaBackoffUntil = Date().addingTimeInterval(15 * 60)
                 }
 
                 var history = BalanceHistory.load()
-                if let deepseekBalance {
+                if let deepseekBalance = fetchedBalance {
                     if deepseekBalance.error == nil {
                         history.record(deepseekBalance, now: Date())
                         history.save()
@@ -171,6 +186,7 @@ final class UsageStore: ObservableObject {
                 self.lastError = report.error
                 self.isScanning = false
                 NSLog("UsageBar: refreshed (\(reason)) in \(String(format: "%.2f", report.duration))s")
+                if self.geminiSessionChanged { self.refresh(reason: "gemini-session-changed") }
             }
         }
     }
@@ -201,24 +217,34 @@ final class UsageStore: ObservableObject {
     var currencySymbol: String { pricing.currencySymbol }
 
     var menuBarText: String {
-        QuotaSummary.menuBarText(claude: snapshot.quotas[.claude], codex: snapshot.quotas[.codex])
+        QuotaSummary.menuBarText(
+            claude: snapshot.quotas[.claude], codex: snapshot.quotas[.codex], gemini: snapshot.quotas[.gemini]
+        )
     }
 
     var tooltip: String {
-        QuotaSummary.tooltip(claude: snapshot.quotas[.claude], codex: snapshot.quotas[.codex])
+        QuotaSummary.tooltip(
+            claude: snapshot.quotas[.claude], codex: snapshot.quotas[.codex], gemini: snapshot.quotas[.gemini]
+        )
     }
 
     func saveKey(_ key: String, for kind: ProviderKeyKind) -> Bool {
         let ok = ProviderKeys.save(key, for: kind)
-        if ok { refresh(reason: "key-saved") }
+        if ok {
+            if kind == .gemini { clearGeminiQuota() }
+            refresh(reason: "key-saved")
+        }
         return ok
     }
 
     func removeKey(_ kind: ProviderKeyKind) {
-        ProviderKeys.delete(kind)
-        if kind == .minimax {
+        guard ProviderKeys.delete(kind) else { return }
+        switch kind {
+        case .gemini:
+            clearGeminiQuota()
+        case .minimax:
             snapshot.quotas[.minimax] = nil
-        } else {
+        case .deepseek:
             balances[.deepseek] = nil
         }
         refresh(reason: "key-removed")
@@ -226,8 +252,70 @@ final class UsageStore: ObservableObject {
 
     func hasKey(_ kind: ProviderKeyKind) -> Bool { ProviderKeys.hasKey(kind) }
 
+    nonisolated private static func appendDiagnostic(_ message: String) {
+        let line = String(format: "%.3f ", Date().timeIntervalSince1970) + message + "\n"
+        guard let data = line.data(using: .utf8) else { return }
+        let url = Paths.supportDirectory.appendingPathComponent("diagnostics.log")
+        try? FileManager.default.createDirectory(at: Paths.supportDirectory, withIntermediateDirectories: true)
+        if let handle = try? FileHandle(forWritingTo: url) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url)
+        }
+    }
+
+    func connectGeminiFromChrome() {
+        guard !isConnectingGemini else { return }
+        isConnectingGemini = true
+        geminiConnectError = nil
+        geminiConnectStatus = "Reading Gemini session from Chrome…"
+        geminiNeedsPrivacyAccess = false
+        Self.appendDiagnostic("chrome_import start")
+
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                await ChromeGeminiImporter.importFromChrome(log: { msg in
+                    Self.appendDiagnostic(msg)
+                })
+            }.value
+
+            switch result {
+            case .success(let imported):
+                guard ProviderKeys.save(imported.cookies, for: .gemini) else {
+                    Self.appendDiagnostic("chrome_import save_keychain_failed")
+                    self.geminiConnectStatus = nil
+                    self.geminiConnectError = "Found Chrome session, but could not save it to Keychain."
+                    self.isConnectingGemini = false
+                    return
+                }
+                QuotaCache.save(imported.quota)
+                self.snapshot.quotas[.gemini] = imported.quota
+                self.geminiConnectError = nil
+                self.geminiNeedsPrivacyAccess = false
+                self.geminiConnectStatus = "Connected from Chrome (\(imported.profileName))"
+                self.isConnectingGemini = false
+                Self.appendDiagnostic("chrome_import connected profile=\(imported.profileName)")
+                self.refresh(reason: "gemini-chrome-import")
+            case .failure(let error):
+                Self.appendDiagnostic("chrome_import failed=\(error)")
+                self.geminiConnectStatus = nil
+                self.geminiConnectError = error.message
+                self.geminiNeedsPrivacyAccess = (error == .chromeAccessDenied)
+                self.isConnectingGemini = false
+            }
+        }
+    }
+
+    private func clearGeminiQuota() {
+        QuotaCache.remove(.gemini)
+        snapshot.quotas[.gemini] = nil
+        geminiSessionChanged = true
+    }
+
     var tightestLeft: Double? {
-        [snapshot.quotas[.claude], snapshot.quotas[.codex]]
+        [snapshot.quotas[.claude], snapshot.quotas[.codex], snapshot.quotas[.gemini]]
             .compactMap { $0?.tightest?.leftPercent }
             .min()
     }
@@ -310,6 +398,18 @@ extension UsageStore {
             windows: [
                 QuotaWindow(id: "primary", label: "Weekly", usedPercent: 12, windowSeconds: 604_800,
                             resetsAt: now.addingTimeInterval(5 * 86400 + 12 * 3600))
+            ],
+            fetchedAt: now,
+            source: .live
+        )
+        snapshot.quotas[.gemini] = PlanQuota(
+            provider: .gemini,
+            planName: nil,
+            windows: [
+                QuotaWindow(id: "five_hour", label: "5-hour", usedPercent: 25, windowSeconds: 5 * 3600,
+                            resetsAt: now.addingTimeInterval(3 * 3600)),
+                QuotaWindow(id: "weekly", label: "Weekly", usedPercent: 8, windowSeconds: 7 * 86400,
+                            resetsAt: now.addingTimeInterval(4 * 86400))
             ],
             fetchedAt: now,
             source: .live

@@ -77,9 +77,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if ProcessInfo.processInfo.arguments.contains("--settings") {
+            let connectGeminiChrome = ProcessInfo.processInfo.arguments.contains("--connect-gemini-chrome")
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 guard let self else { return }
                 SettingsWindow.shared.show(store: self.store)
+                if connectGeminiChrome {
+                    self.store.connectGeminiFromChrome()
+                }
             }
         }
 
@@ -150,7 +154,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self else { return }
                     self.popover.performClose(nil)
                     SettingsWindow.shared.show(store: self.store)
-                }
+                },
+                heightLimit: min(760, (NSScreen.main?.visibleFrame.height ?? 720) - 28)
             )
         )
     }
@@ -190,10 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .foregroundColor: color
             ])
         }
-        button.toolTip = QuotaSummary.tooltip(
-            claude: store.snapshot.quotas[.claude],
-            codex: store.snapshot.quotas[.codex]
-        )
+        button.toolTip = store.tooltip
         if let left = store.tightestLeft {
             button.appearsDisabled = false
             statusItem?.button?.alphaValue = left <= 5 ? 0.95 : 1
