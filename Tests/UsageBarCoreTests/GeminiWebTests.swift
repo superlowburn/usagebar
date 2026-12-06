@@ -149,6 +149,124 @@ final class GeminiWebTests: XCTestCase {
         }
     }
 
+    func testAutoRotatesExpiredGeminiCookieAndPersistsUpdatedSession() async {
+        let initial = "__Secure-1PSID=psid-1; __Secure-1PSIDTS=stale-ts"
+        let rotated = "__Secure-1PSID=psid-1; __Secure-1PSIDTS=fresh-ts"
+        let liveQuota = PlanQuota(
+            provider: .gemini,
+            planName: nil,
+            windows: [QuotaWindow(id: "GXU_FIVE_HOURLY", label: "5-hour", usedPercent: 15, windowSeconds: 18000, resetsAt: nil)],
+            source: .live
+        )
+
+        final class Box: @unchecked Sendable {
+            var saved: [String] = []
+            var attempts: [String] = []
+        }
+        let box = Box()
+
+        let result = await GeminiWebClient.fetch(
+            cookieHeader: initial,
+            onCookiesUpdated: { box.saved.append($0) },
+            execute: { cookies in
+                box.attempts.append(cookies)
+                if cookies == initial {
+                    return GeminiWebClient.QueryAttempt(
+                        quota: PlanQuota(provider: .gemini, planName: nil, windows: [], source: .unavailable, error: GeminiWebClient.expiredSession),
+                        needsRotation: true,
+                        updatedCookies: nil
+                    )
+                }
+                return GeminiWebClient.QueryAttempt(quota: liveQuota, needsRotation: false, updatedCookies: nil)
+            },
+            rotate: { cookies in
+                XCTAssertEqual(cookies, initial)
+                return rotated
+            }
+        )
+
+        XCTAssertEqual(result.source, .live)
+        XCTAssertEqual(result.windows.map(\.leftPercent), [85])
+        XCTAssertEqual(box.attempts, [initial, rotated])
+        XCTAssertEqual(box.saved, [rotated])
+    }
+
+    func testExtractsPSIDTSFromSetCookieResponseHeader() throws {
+        let url = GeminiWebClient.rotateCookiesURL
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: [
+                "Set-Cookie": "__Secure-1PSIDTS=sidts-rotated-123; expires=Thu, 06-Dec-2027 12:00:00 GMT; path=/; domain=.google.com; Secure; HttpOnly"
+            ]
+        ))
+        XCTAssertEqual(GeminiWebClient.extractPSIDTS(from: response, url: url), "sidts-rotated-123")
+        XCTAssertEqual(
+            GeminiWebClient.mergingPSIDTS("sidts-rotated-123", into: "__Secure-1PSID=abc; __Secure-1PSIDTS=old"),
+            "__Secure-1PSID=abc; __Secure-1PSIDTS=sidts-rotated-123"
+        )
+    }
+
+    func testParsesGeminiCLIOAuthCredentialsAndQuota() throws {
+        let fm = FileManager.default
+        let tempFile = fm.temporaryDirectory.appendingPathComponent("usagebar-gemini-oauth-\(UUID().uuidString).json")
+        defer { try? fm.removeItem(at: tempFile) }
+
+        let credsJSON = #"{"access_token":"ya29.fake-token","refresh_token":"1//fake-refresh","expiry_date":1893456000000}"#
+        try Data(credsJSON.utf8).write(to: tempFile)
+
+        let loaded = try XCTUnwrap(GeminiOAuthAuth.load(from: tempFile))
+        XCTAssertEqual(loaded.credentials.accessToken, "ya29.fake-token")
+        XCTAssertEqual(loaded.credentials.refreshToken, "1//fake-refresh")
+        XCTAssertEqual(loaded.credentials.expiresAt, Date(timeIntervalSince1970: 1_893_456_000))
+
+        let assistJSON = #"{"cloudaicompanionProject":"projects/demo-123","currentTier":{"id":"g1-pro-tier","name":"Google AI Pro"}}"#
+        let assist = GeminiOAuthClient.parseLoadCodeAssist(Data(assistJSON.utf8))
+        XCTAssertEqual(assist.projectID, "projects/demo-123")
+        XCTAssertEqual(assist.planName, "PRO")
+
+        let quotaJSON = #"""
+        {
+          "buckets": [
+            {"modelId": "gemini-2.5-pro", "tokenType": "REQUESTS", "remainingFraction": 0.62, "resetTime": "2026-12-07T00:00:00Z"},
+            {"modelId": "gemini-3-pro-preview", "tokenType": "REQUESTS", "remainingFraction": 0.40, "resetTime": "2026-12-07T00:00:00Z"},
+            {"modelId": "gemini-2.5-flash", "tokenType": "REQUESTS", "remainingFraction": 0.91, "resetTime": "2026-12-07T00:00:00Z"}
+          ]
+        }
+        """#
+        let quota = GeminiOAuthClient.parseQuota(Data(quotaJSON.utf8), planName: assist.planName)
+        XCTAssertEqual(quota.provider, .gemini)
+        XCTAssertEqual(quota.source, .live)
+        XCTAssertEqual(quota.planName, "PRO")
+        XCTAssertEqual(quota.windows.map(\.label), ["Pro", "Flash"])
+        XCTAssertEqual(quota.windows.map { Int(round($0.leftPercent)) }, [40, 91])
+        XCTAssertEqual(quota.windows.first?.resetsAt, ISOClock.date(from: "2026-12-07T00:00:00Z"))
+    }
+
+    func testCombinesWebAndCLIGeminiQuotasCleanly() {
+        let web = PlanQuota(
+            provider: .gemini,
+            planName: nil,
+            windows: [QuotaWindow(id: "GXU_FIVE_HOURLY", label: "5-hour", usedPercent: 20, windowSeconds: 18000, resetsAt: nil)],
+            source: .live
+        )
+        let cli = PlanQuota(
+            provider: .gemini,
+            planName: "PRO",
+            windows: [QuotaWindow(id: "cli_pro", label: "Pro", usedPercent: 35, windowSeconds: 86400, resetsAt: nil)],
+            source: .live
+        )
+        let merged = GeminiQuotaClient.combine(web: web, oauth: cli)
+        XCTAssertEqual(merged.planName, "PRO")
+        XCTAssertEqual(merged.windows.map(\.label), ["5-hour", "CLI Pro"])
+
+        let expiredWeb = PlanQuota(provider: .gemini, planName: nil, windows: [], source: .unavailable, error: GeminiWebClient.expiredSession)
+        let fallbackToCLI = GeminiQuotaClient.combine(web: expiredWeb, oauth: cli)
+        XCTAssertEqual(fallbackToCLI.source, .live)
+        XCTAssertEqual(fallbackToCLI.windows.map(\.label), ["Pro"])
+    }
+
     private func prefixed(_ hostKey: String, _ value: String) -> Data {
         var data = Data(SHA256.hash(data: Data(hostKey.utf8)))
         data.append(Data(value.utf8))

@@ -4,6 +4,8 @@ public enum GeminiWebClient {
     public static let usagePage = URL(string: "https://gemini.google.com/usage")!
     public static let missingSession = "Connect Gemini in Settings"
     static let expiredSession = "Gemini session expired. Update it in Settings."
+    static let rotateCookiesURL = URL(string: "https://accounts.google.com/RotateCookies")!
+    private static let rotateCookiesBody = Data(#"[000,"-0000000000000000000"]"#.utf8)
 
     // Google's web usage query provides the same quota windows as the Usage Limits page.
     private static let endpoint: URL = {
@@ -36,6 +38,46 @@ public enum GeminiWebClient {
         return cookies.joined(separator: "; ")
     }
 
+    static func primarySessionCookie(from cookieHeader: String) -> String? {
+        guard let normalized = sessionCookies(from: cookieHeader) else { return nil }
+        return normalized
+            .split(separator: ";")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { $0.hasPrefix("__Secure-1PSID=") }
+    }
+
+    static func mergingPSIDTS(_ newValue: String, into cookieHeader: String) -> String? {
+        guard let primary = primarySessionCookie(from: cookieHeader) else { return nil }
+        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
+        return sessionCookies(from: "\(primary); __Secure-1PSIDTS=\(trimmed)")
+    }
+
+    static func extractPSIDTS(from response: HTTPURLResponse, url: URL) -> String? {
+        var headers: [String: String] = [:]
+        for (k, v) in response.allHeaderFields {
+            if let ks = k as? String, let vs = v as? String {
+                headers[ks] = vs
+            }
+        }
+        let parsed = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url)
+        if let found = parsed.first(where: { $0.name == "__Secure-1PSIDTS" }), !found.value.isEmpty {
+            return found.value
+        }
+        // Fallback for non-standard Set-Cookie casing/formatting.
+        guard let rawSetCookie = headers.first(where: { $0.key.lowercased() == "set-cookie" })?.value else {
+            return nil
+        }
+        let pattern = #"__Secure-1PSIDTS=([^;,\s]+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: rawSetCookie, range: NSRange(rawSetCookie.startIndex..., in: rawSetCookie)),
+              let range = Range(match.range(at: 1), in: rawSetCookie) else {
+            return nil
+        }
+        let value = String(rawSetCookie[range])
+        return value.isEmpty ? nil : value
+    }
+
     private static func cookieHeader(fromCopiedRequest request: String) -> String? {
         let expected = #"^curl\s+['"]https://gemini\.google\.com/_/BardChatUi/data/batchexecute\?"#
         guard request.range(of: expected, options: .regularExpression) != nil else { return nil }
@@ -51,33 +93,121 @@ public enum GeminiWebClient {
         return nil
     }
 
-    public static func fetch(cookieHeader: String?) async -> PlanQuota {
-        guard let cookieHeader, let cookies = sessionCookies(from: cookieHeader) else {
-            return unavailable(missingSession)
-        }
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue(cookies, forHTTPHeaderField: "Cookie")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue(usagePage.absoluteString, forHTTPHeaderField: "Referer")
+    struct QueryAttempt: Sendable {
+        let quota: PlanQuota
+        let needsRotation: Bool
+        let updatedCookies: String?
+    }
 
+    public static func fetch(
+        cookieHeader: String?,
+        onCookiesUpdated: (@Sendable (String) -> Void)? = { _ = ProviderKeys.save($0, for: .gemini) }
+    ) async -> PlanQuota {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         let session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
+
+        return await fetch(
+            cookieHeader: cookieHeader,
+            onCookiesUpdated: onCookiesUpdated,
+            execute: { cookies in
+                await executeUsageQuery(cookies: cookies, session: session)
+            },
+            rotate: { cookies in
+                await rotateCookies(cookies: cookies, session: session)
+            }
+        )
+    }
+
+    static func fetch(
+        cookieHeader: String?,
+        onCookiesUpdated: (@Sendable (String) -> Void)?,
+        execute: @Sendable (String) async -> QueryAttempt,
+        rotate: @Sendable (String) async -> String?
+    ) async -> PlanQuota {
+        guard let cookieHeader, let cookies = sessionCookies(from: cookieHeader) else {
+            return unavailable(missingSession)
+        }
+
+        let first = await execute(cookies)
+        if let updated = first.updatedCookies, updated != cookies {
+            onCookiesUpdated?(updated)
+        }
+        guard first.needsRotation else {
+            return first.quota
+        }
+
+        let currentCookies = first.updatedCookies ?? cookies
+        guard let rotated = await rotate(currentCookies) else {
+            return first.quota
+        }
+        if rotated != currentCookies {
+            onCookiesUpdated?(rotated)
+        }
+
+        let retried = await execute(rotated)
+        if let updated = retried.updatedCookies, updated != rotated {
+            onCookiesUpdated?(updated)
+        }
+        return retried.quota
+    }
+
+    private static func executeUsageQuery(cookies: String, session: URLSession) async -> QueryAttempt {
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue(cookies, forHTTPHeaderField: "Cookie")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(usagePage.absoluteString, forHTTPHeaderField: "Referer")
+
         do {
             let (data, response) = try await session.data(for: request)
-            guard let status = (response as? HTTPURLResponse)?.statusCode else {
-                return unavailable("Could not read Gemini usage limits")
+            guard let http = response as? HTTPURLResponse else {
+                return QueryAttempt(quota: unavailable("Could not read Gemini usage limits"), needsRotation: false, updatedCookies: nil)
             }
-            switch status {
-            case 200: return parse(data)
-            case 300..<400, 401, 403: return unavailable(expiredSession)
-            default: return unavailable("Gemini usage limits returned HTTP \(status)")
+            let updatedCookies = extractPSIDTS(from: http, url: endpoint)
+                .flatMap { mergingPSIDTS($0, into: cookies) }
+            switch http.statusCode {
+            case 200:
+                let quota = parse(data)
+                let expired = !quota.hasWindows && quota.error == expiredSession
+                return QueryAttempt(quota: quota, needsRotation: expired, updatedCookies: updatedCookies)
+            case 300..<400, 401, 403:
+                return QueryAttempt(quota: unavailable(expiredSession), needsRotation: true, updatedCookies: updatedCookies)
+            default:
+                return QueryAttempt(quota: unavailable("Gemini usage limits returned HTTP \(http.statusCode)"), needsRotation: false, updatedCookies: updatedCookies)
             }
         } catch {
-            return unavailable("Could not reach Gemini usage limits")
+            return QueryAttempt(quota: unavailable("Could not reach Gemini usage limits"), needsRotation: false, updatedCookies: nil)
         }
+    }
+
+    private static func rotateCookies(cookies: String, session: URLSession) async -> String? {
+        var cookieVariants = [cookies]
+        if let primaryOnly = primarySessionCookie(from: cookies), primaryOnly != cookies {
+            cookieVariants.append(primaryOnly)
+        }
+
+        for candidateCookie in cookieVariants {
+            var request = URLRequest(url: rotateCookiesURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            request.httpMethod = "POST"
+            request.httpBody = rotateCookiesBody
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("*/*", forHTTPHeaderField: "Accept")
+            request.setValue("https://accounts.google.com", forHTTPHeaderField: "Origin")
+            request.setValue("https://accounts.google.com/", forHTTPHeaderField: "Referer")
+            request.setValue(candidateCookie, forHTTPHeaderField: "Cookie")
+
+            guard let (_, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse,
+                  http.statusCode == 200,
+                  let freshTS = extractPSIDTS(from: http, url: rotateCookiesURL),
+                  let merged = mergingPSIDTS(freshTS, into: cookies) else {
+                continue
+            }
+            return merged
+        }
+        return nil
     }
 
     static func parse(_ data: Data) -> PlanQuota {

@@ -54,6 +54,11 @@ struct SettingsView: View {
             }
 
             Section("Gemini") {
+                LabeledContent("Gemini CLI (OAuth)") {
+                    Text(store.hasGeminiOAuth ? "~/.gemini/oauth_creds.json detected" : "not found — sign in with `gemini` (no cookies needed)")
+                        .font(.caption)
+                        .foregroundStyle(store.hasGeminiOAuth ? Color.green : Color.secondary)
+                }
                 HStack(spacing: 8) {
                     if store.hasKey(.gemini) {
                         Button("Reconnect from Chrome") {
@@ -112,7 +117,7 @@ struct SettingsView: View {
                 LabeledContent("Gemini", value: geminiStatus)
                 LabeledContent("MiniMax", value: minimaxStatus)
                 LabeledContent("DeepSeek", value: deepseekStatus)
-                Text("Claude uses the OAuth token Claude Code keeps in Keychain; Codex uses ~/.codex/auth.json. Both calls are read-only.")
+                Text("Claude uses the OAuth token Claude Code keeps in Keychain; Codex uses ~/.codex/auth.json; Gemini CLI uses ~/.gemini/oauth_creds.json. All quota checks are read-only.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -139,7 +144,7 @@ struct SettingsView: View {
             }
 
             Section("About") {
-                LabeledContent("Version", value: "1.0")
+                LabeledContent("Version", value: "1.1")
                 LabeledContent("Last scan", value: Format.relative(store.snapshot.scannedAt))
                 LabeledContent("Scan duration", value: String(format: "%.2fs", store.snapshot.duration))
                 LabeledContent("Log files", value: "\(store.snapshot.fileCount)")
@@ -165,7 +170,7 @@ struct SettingsView: View {
     private var geminiStatus: String {
         guard let quota = store.snapshot.quotas[.gemini] else { return "not connected" }
         if quota.windows.isEmpty { return quota.error ?? "not connected" }
-        return "live · \(Format.relative(quota.fetchedAt))"
+        return "live\(quota.planName.map { " (\($0))" } ?? "") · \(Format.relative(quota.fetchedAt))"
     }
 
     private var minimaxStatus: String {
