@@ -114,11 +114,17 @@ public enum GeminiOAuthClient {
         let assistBody = Data(#"{"metadata":{"ideType":"IDE_UNSPECIFIED","platform":"PLATFORM_UNSPECIFIED","pluginType":"GEMINI"}}"#.utf8)
         let (assistData, assistResp) = await postJSON(url: loadCodeAssistURL, token: accessToken, body: assistBody)
         let assistStatus = (assistResp as? HTTPURLResponse)?.statusCode ?? 0
-        if assistStatus == 401 || assistStatus == 403 {
+        if assistStatus == 401 {
             return FetchOutcome(quota: unavailable(expiredCredentials), unauthorized: true)
         }
+        if assistStatus == 403 {
+            return FetchOutcome(quota: unavailable("Gemini CLI account is not licensed for Code Assist quota"), unauthorized: false)
+        }
 
-        let assistInfo = assistStatus == 200 ? parseLoadCodeAssist(assistData) : (projectID: nil, planName: nil)
+        let assistInfo = assistStatus == 200 ? parseLoadCodeAssist(assistData) : LoadCodeAssistInfo(projectID: nil, planName: nil, ineligibleReason: nil)
+        if assistInfo.projectID == nil, let ineligible = assistInfo.ineligibleReason {
+            return FetchOutcome(quota: unavailable(ineligible), unauthorized: false)
+        }
         let quotaPayload: Data
         if let projectID = assistInfo.projectID,
            let encoded = try? JSONSerialization.data(withJSONObject: ["project": projectID]) {
@@ -131,8 +137,11 @@ public enum GeminiOAuthClient {
         guard let status = (quotaResp as? HTTPURLResponse)?.statusCode else {
             return FetchOutcome(quota: unavailable("Could not reach Gemini Code Assist quota"), unauthorized: false)
         }
-        if status == 401 || status == 403 {
+        if status == 401 {
             return FetchOutcome(quota: unavailable(expiredCredentials), unauthorized: true)
+        }
+        if status == 403 {
+            return FetchOutcome(quota: unavailable("Gemini CLI quota requires an enterprise Code Assist license"), unauthorized: false)
         }
         if status == 429 {
             return FetchOutcome(quota: unavailable("Rate limited by Gemini quota endpoint (HTTP 429)"), unauthorized: false)
@@ -143,9 +152,15 @@ public enum GeminiOAuthClient {
         return FetchOutcome(quota: parseQuota(quotaData, planName: assistInfo.planName), unauthorized: false)
     }
 
-    static func parseLoadCodeAssist(_ data: Data) -> (projectID: String?, planName: String?) {
+    struct LoadCodeAssistInfo: Sendable {
+        let projectID: String?
+        let planName: String?
+        let ineligibleReason: String?
+    }
+
+    static func parseLoadCodeAssist(_ data: Data) -> LoadCodeAssistInfo {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return (nil, nil)
+            return LoadCodeAssistInfo(projectID: nil, planName: nil, ineligibleReason: nil)
         }
         var projectID: String?
         if let id = obj["cloudaicompanionProject"] as? String, !id.isEmpty {
@@ -162,7 +177,16 @@ public enum GeminiOAuthClient {
                 planName = normalizeTierName(raw)
             }
         }
-        return (projectID, planName)
+
+        var ineligibleReason: String?
+        if let ineligible = obj["ineligibleTiers"] as? [[String: Any]] {
+            if ineligible.contains(where: { ($0["reasonCode"] as? String) == "UNSUPPORTED_CLIENT" }) {
+                ineligibleReason = "Gemini CLI individual sign-in was retired by Google (enterprise Code Assist only)"
+            } else if let message = ineligible.first?["reasonMessage"] as? String, !message.isEmpty {
+                ineligibleReason = message
+            }
+        }
+        return LoadCodeAssistInfo(projectID: projectID, planName: planName, ineligibleReason: ineligibleReason)
     }
 
     static func normalizeTierName(_ raw: String) -> String {
