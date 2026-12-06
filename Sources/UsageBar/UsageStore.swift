@@ -111,7 +111,7 @@ final class UsageStore: ObservableObject {
             var quotas: [ProviderKind: PlanQuota] = [:]
             var deepseekBalance: BalanceReading?
             async let geminiQuota = refreshGemini
-                ? GeminiWebClient.fetch(cookieHeader: ProviderKeys.load(.gemini))
+                ? GeminiQuotaClient.fetch(cookieHeader: ProviderKeys.load(.gemini))
                 : nil
             if cooldown {
                 quotas[.claude] = QuotaCache.load(.claude)
@@ -251,6 +251,8 @@ final class UsageStore: ObservableObject {
     }
 
     func hasKey(_ kind: ProviderKeyKind) -> Bool { ProviderKeys.hasKey(kind) }
+
+    var hasGeminiOAuth: Bool { GeminiOAuthAuth.hasCredentials() }
 
     nonisolated private static func appendDiagnostic(_ message: String) {
         let line = String(format: "%.3f ", Date().timeIntervalSince1970) + message + "\n"

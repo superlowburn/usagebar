@@ -73,7 +73,7 @@ public enum ChromeGeminiImporter {
     public static func importFromChrome(
         chromeDirectory: URL = defaultChromeDirectory,
         keyProvider: @Sendable () -> Result<String, ChromeImportError> = { loadChromeSafeStoragePassword() },
-        verify: @Sendable (String) async -> PlanQuota = { await GeminiWebClient.fetch(cookieHeader: $0) },
+        verify: @Sendable (String) async -> PlanQuota = { await GeminiWebClient.fetch(cookieHeader: $0, onCookiesUpdated: nil) },
         log: (@Sendable (String) -> Void)? = nil
     ) async -> Result<ChromeGeminiImportResult, ChromeImportError> {
         let candidatesResult = extractCandidates(chromeDirectory: chromeDirectory, keyProvider: keyProvider, log: log)

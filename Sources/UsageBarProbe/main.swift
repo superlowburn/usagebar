@@ -19,7 +19,7 @@ var quotas: [ProviderKind: PlanQuota] = [:]
 if !skipQuota {
     quotas[.claude] = await ClaudeQuotaClient.fetch()
     quotas[.codex] = await CodexQuotaClient.fetch(fallback: report.cache.codexQuota)
-    quotas[.gemini] = await GeminiWebClient.fetch(cookieHeader: ProviderKeys.load(.gemini))
+    quotas[.gemini] = await GeminiQuotaClient.fetch(cookieHeader: ProviderKeys.load(.gemini))
     for kind in [ProviderKind.claude, .codex, .gemini] {
         guard let quota = quotas[kind] else { continue }
         print("\n[quota \(kind.rawValue)] source=\(quota.source.label) plan=\(quota.planName ?? "-") at=\(quota.fetchedAt)")
