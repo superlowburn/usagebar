@@ -54,8 +54,8 @@ struct SettingsView: View {
             }
 
             Section("Gemini") {
-                LabeledContent("Gemini CLI (OAuth)") {
-                    Text(store.hasGeminiOAuth ? "~/.gemini/oauth_creds.json detected" : "not found — sign in with `gemini` (no cookies needed)")
+                LabeledContent("Gemini Code Assist CLI") {
+                    Text(store.hasGeminiOAuth ? "~/.gemini/oauth_creds.json detected (enterprise only)" : "optional — enterprise Code Assist CLI (~/.gemini/oauth_creds.json)")
                         .font(.caption)
                         .foregroundStyle(store.hasGeminiOAuth ? Color.green : Color.secondary)
                 }

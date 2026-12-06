@@ -225,6 +225,12 @@ final class GeminiWebTests: XCTestCase {
         let assist = GeminiOAuthClient.parseLoadCodeAssist(Data(assistJSON.utf8))
         XCTAssertEqual(assist.projectID, "projects/demo-123")
         XCTAssertEqual(assist.planName, "PRO")
+        XCTAssertNil(assist.ineligibleReason)
+
+        let retiredJSON = #"{"ineligibleTiers":[{"reasonCode":"UNSUPPORTED_CLIENT","reasonMessage":"This client is no longer supported"}]}"#
+        let retired = GeminiOAuthClient.parseLoadCodeAssist(Data(retiredJSON.utf8))
+        XCTAssertNil(retired.projectID)
+        XCTAssertTrue(retired.ineligibleReason?.contains("retired by Google") == true)
 
         let quotaJSON = #"""
         {

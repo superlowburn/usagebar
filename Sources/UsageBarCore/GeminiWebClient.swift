@@ -6,6 +6,9 @@ public enum GeminiWebClient {
     static let expiredSession = "Gemini session expired. Update it in Settings."
     static let rotateCookiesURL = URL(string: "https://accounts.google.com/RotateCookies")!
     private static let rotateCookiesBody = Data(#"[000,"-0000000000000000000"]"#.utf8)
+    private static let proactiveRotateInterval: TimeInterval = 8 * 60
+    private static let rotationLock = NSLock()
+    private static var lastProactiveRotation: Date = .distantPast
 
     // Google's web usage query provides the same quota windows as the Usage Limits page.
     private static let endpoint: URL = {
@@ -136,6 +139,14 @@ public enum GeminiWebClient {
             onCookiesUpdated?(updated)
         }
         guard first.needsRotation else {
+            // Proactively rotate __Secure-1PSIDTS before Google expires the short-lived cookie.
+            if first.quota.hasWindows && shouldProactivelyRotate() {
+                let current = first.updatedCookies ?? cookies
+                if let rotated = await rotate(current), rotated != current {
+                    onCookiesUpdated?(rotated)
+                }
+                markProactivelyRotated()
+            }
             return first.quota
         }
 
@@ -143,6 +154,7 @@ public enum GeminiWebClient {
         guard let rotated = await rotate(currentCookies) else {
             return first.quota
         }
+        markProactivelyRotated()
         if rotated != currentCookies {
             onCookiesUpdated?(rotated)
         }
@@ -152,6 +164,18 @@ public enum GeminiWebClient {
             onCookiesUpdated?(updated)
         }
         return retried.quota
+    }
+
+    private static func shouldProactivelyRotate() -> Bool {
+        rotationLock.lock()
+        defer { rotationLock.unlock() }
+        return Date().timeIntervalSince(lastProactiveRotation) >= proactiveRotateInterval
+    }
+
+    private static func markProactivelyRotated() {
+        rotationLock.lock()
+        lastProactiveRotation = Date()
+        rotationLock.unlock()
     }
 
     private static func executeUsageQuery(cookies: String, session: URLSession) async -> QueryAttempt {
