@@ -88,11 +88,6 @@ struct SettingsView: View {
             }
 
             Section("Gemini") {
-                LabeledContent("Gemini Code Assist CLI") {
-                    Text(store.hasGeminiOAuth ? "~/.gemini/oauth_creds.json detected (enterprise only)" : "optional — enterprise Code Assist CLI (~/.gemini/oauth_creds.json)")
-                        .font(.caption)
-                        .foregroundStyle(store.hasGeminiOAuth ? Color.green : Color.secondary)
-                }
                 HStack(spacing: 8) {
                     if store.hasKey(.gemini) {
                         Button("Reconnect from Chrome") {
@@ -111,7 +106,7 @@ struct SettingsView: View {
                             .controlSize(.small)
                     }
                     Spacer()
-                    Link("Open Gemini Usage Limits", destination: GeminiWebClient.usagePage)
+                    Link("Open Gemini Limits", destination: GeminiWebClient.usagePage)
                 }
                 if let status = store.geminiConnectStatus {
                     Text(status)
@@ -131,57 +126,43 @@ struct SettingsView: View {
                         }
                     }
                 }
-                KeyField(kind: .gemini, store: store, savedNote: $savedNote)
+                DisclosureGroup("Manual / Advanced setup") {
+                    KeyField(kind: .gemini, store: store, savedNote: $savedNote)
+                    LabeledContent("Enterprise CLI") {
+                        Text(store.hasGeminiOAuth ? "Connected (~/.gemini/oauth_creds.json)" : "Not detected")
+                            .font(.caption)
+                            .foregroundStyle(store.hasGeminiOAuth ? Color.green : Color.secondary)
+                    }
+                }
             }
 
-            Section("API keys") {
+            Section("Optional API Keys") {
                 KeyField(kind: .minimax, store: store, savedNote: $savedNote)
                 KeyField(kind: .deepseek, store: store, savedNote: $savedNote)
                 if let savedNote {
                     Text(savedNote).font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Keys are stored only in your login Keychain (services UsageBar-minimax and UsageBar-deepseek) and sent only to that provider's own API. UsageBar never writes a key to a file, a plist or a log.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Sources") {
-                LabeledContent("Claude", value: claudeStatus)
-                LabeledContent("Codex", value: codexStatus)
-                LabeledContent("Gemini", value: geminiStatus)
-                LabeledContent("MiniMax", value: minimaxStatus)
-                LabeledContent("DeepSeek", value: deepseekStatus)
-                Text("Claude uses the OAuth token Claude Code keeps in Keychain; Codex uses ~/.codex/auth.json; Gemini CLI uses ~/.gemini/oauth_creds.json. All quota checks are read-only.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Local usage") {
-                LabeledContent("Claude logs", value: "~/.claude/projects/**/*.jsonl")
-                LabeledContent("Codex logs", value: "~/.codex/sessions/**/rollout-*.jsonl")
-                Text("Token and cost figures come from these logs only; UsageBar never writes to them.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Pricing (estimates only)") {
-                LabeledContent("Source", value: store.pricingSource.description)
-                LabeledContent("Price list updated", value: store.pricing.updated.isEmpty ? "unknown" : store.pricing.updated)
-                HStack {
-                    Button("Open pricing.json") { store.openPricingFile() }
-                    Button("Reveal in Finder") { store.revealPricingFile() }
-                    Button("Reset to bundled") { store.resetPricingToBundled() }
-                }
-                Text("Costs are local token counts multiplied by this price list, not billed amounts.")
+                Text("Stored safely in your Mac's Keychain — never saved to plain text files.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Section("About") {
-                LabeledContent("Version", value: "1.1")
+                LabeledContent("Version", value: "v\(AppUpdater.currentVersion())")
                 LabeledContent("Last scan", value: Format.relative(store.snapshot.scannedAt))
-                LabeledContent("Scan duration", value: String(format: "%.2fs", store.snapshot.duration))
-                LabeledContent("Log files", value: "\(store.snapshot.fileCount)")
+                DisclosureGroup("Diagnostics & Pricing") {
+                    LabeledContent("Claude", value: claudeStatus)
+                    LabeledContent("Codex", value: codexStatus)
+                    LabeledContent("Gemini", value: geminiStatus)
+                    LabeledContent("MiniMax", value: minimaxStatus)
+                    LabeledContent("DeepSeek", value: deepseekStatus)
+                    LabeledContent("Scan time", value: String(format: "%.2fs (%d files)", store.snapshot.duration, store.snapshot.fileCount))
+                    HStack {
+                        Button("Open pricing.json") { store.openPricingFile() }
+                        Button("Reveal in Finder") { store.revealPricingFile() }
+                        Button("Reset prices") { store.resetPricingToBundled() }
+                    }
+                }
             }
         }
         .formStyle(.grouped)
