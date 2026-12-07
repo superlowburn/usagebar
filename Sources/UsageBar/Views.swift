@@ -147,10 +147,6 @@ struct PopoverView: View {
                     Button("Check for Updates…") { store.checkForUpdates(manual: true) }
                 }
                 Divider()
-                Button("Open pricing.json…") { store.openPricingFile() }
-                Button("Show pricing file in Finder") { store.revealPricingFile() }
-                Button("Reset prices to bundled") { store.resetPricingToBundled() }
-                Divider()
                 Button("Quit UsageBar") { NSApplication.shared.terminate(nil) }
             } label: {
                 Image(systemName: "gearshape")
