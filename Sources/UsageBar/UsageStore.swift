@@ -52,11 +52,13 @@ final class UsageStore: ObservableObject {
     @Published private(set) var geminiConnectError: String?
     @Published private(set) var geminiConnectStatus: String?
     @Published private(set) var geminiNeedsPrivacyAccess = false
+    @Published private(set) var modelPulses: [ProviderKind: ModelPulseReading] = [:]
 
     let settings = AppSettings()
     private var timer: Timer?
     private var cancellables = Set<AnyCancellable>()
     private var lastQuotaFetch: Date?
+    private var lastPulseFetch: Date?
     private var quotaBackoffUntil: Date?
     private var geminiSessionChanged = false
 
@@ -102,8 +104,10 @@ final class UsageStore: ObservableObject {
             || Date() < (quotaBackoffUntil ?? .distantPast)
         let existingQuotas = snapshot.quotas
         let refreshGemini = geminiSessionChanged || !cooldown
+        let shouldRefreshPulse = Date().timeIntervalSince(lastPulseFetch ?? .distantPast) >= 300 || modelPulses.isEmpty
         geminiSessionChanged = false
         Task.detached(priority: .utility) {
+            async let pulseReading = shouldRefreshPulse ? LoboPulseClient.fetch() : nil
             let report = Scanner.scan(previous: previous)
             if report.cache.scannedAt != nil {
                 report.cache.save()
@@ -130,6 +134,7 @@ final class UsageStore: ObservableObject {
             let loaded = Pricing.load()
             let fetchedQuotas = quotas
             let fetchedBalance = deepseekBalance
+            let fetchedPulses = await pulseReading
 
             await MainActor.run {
                 var snapshot = UsageSnapshot()
@@ -180,6 +185,10 @@ final class UsageStore: ObservableObject {
                 }
                 self.balanceHistory = history
                 self.burn = history.burn()
+                if let fetchedPulses, !fetchedPulses.isEmpty {
+                    self.modelPulses = fetchedPulses
+                    self.lastPulseFetch = Date()
+                }
                 self.snapshot = snapshot
                 self.pricing = loaded.pricing
                 self.pricingSource = loaded.source
