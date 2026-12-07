@@ -115,6 +115,11 @@ struct PopoverView: View {
 
             Menu {
                 Button("Settings…") { openSettings() }
+                if let release = store.availableUpdate {
+                    Button("Install Update v\(release.version)…") { store.installAvailableUpdate() }
+                } else {
+                    Button("Check for Updates…") { store.checkForUpdates(manual: true) }
+                }
                 Divider()
                 Button("Open pricing.json…") { store.openPricingFile() }
                 Button("Show pricing file in Finder") { store.revealPricingFile() }
@@ -141,6 +146,7 @@ struct PopoverView: View {
                 QuotaCardView(
                     kind: kind,
                     quota: store.snapshot.quotas[kind],
+                    pulse: store.modelPulses[kind],
                     detail: totals.first { $0.kind == kind },
                     period: period,
                     symbol: store.currencySymbol,
@@ -153,6 +159,7 @@ struct PopoverView: View {
             }
             BalanceCardView(
                 balance: store.balances[.deepseek],
+                pulse: store.modelPulses[.deepseek],
                 burn: store.burn,
                 openSettings: openSettings
             )
@@ -225,6 +232,7 @@ struct PopoverView: View {
 struct QuotaCardView: View {
     let kind: ProviderKind
     let quota: PlanQuota?
+    let pulse: ModelPulseReading?
     let detail: ProviderTotals?
     let period: Period
     let symbol: String
@@ -290,6 +298,9 @@ struct QuotaCardView: View {
                     .padding(.vertical, 1)
                     .background(Capsule().fill(ProviderTheme.color(for: kind).opacity(0.16)))
                     .foregroundStyle(ProviderTheme.color(for: kind))
+            }
+            if let pulse {
+                LoboPulseDot(pulse: pulse)
             }
             Spacer()
             if let quota, quota.hasWindows {
@@ -421,6 +432,7 @@ struct QuotaCardView: View {
 
 struct BalanceCardView: View {
     let balance: BalanceReading?
+    let pulse: ModelPulseReading?
     let burn: BurnEstimate?
     let openSettings: () -> Void
 
@@ -442,6 +454,9 @@ struct BalanceCardView: View {
                     .padding(.vertical, 1)
                     .background(Capsule().fill(ProviderTheme.color(for: .deepseek).opacity(0.16)))
                     .foregroundStyle(ProviderTheme.color(for: .deepseek))
+                if let pulse {
+                    LoboPulseDot(pulse: pulse)
+                }
                 Spacer()
                 if let balance, balance.error == nil || balance.error == "Add key in Settings" {
                     Text("\(balance.symbol)\(String(format: "%.2f", balance.total))")
@@ -488,5 +503,39 @@ struct BalanceCardView: View {
         }
         let rounded = days >= 10 ? String(format: "%.0f days", days) : String(format: "%.1f days", days)
         return "Burning about \(perDay)/day over \(burn.windowDays) days · ~\(rounded) left"
+    }
+}
+
+struct LoboPulseDot: View {
+    let pulse: ModelPulseReading
+
+    private var dotColor: Color {
+        switch pulse.status {
+        case .green: return .green
+        case .yellow: return .orange
+        case .red: return .red
+        }
+    }
+
+    var body: some View {
+        Button {
+            NSWorkspace.shared.open(LoboPulseClient.siteURL)
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+                if pulse.status != .green {
+                    Text(pulse.status == .red ? "nerfed?" : "mixed")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(dotColor)
+                }
+            }
+            .padding(.horizontal, pulse.status == .green ? 3 : 5)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(dotColor.opacity(0.14)))
+        }
+        .buttonStyle(.plain)
+        .help(pulse.tooltip)
     }
 }

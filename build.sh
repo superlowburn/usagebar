@@ -43,8 +43,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key><string>$APP_NAME</string>
     <key>CFBundleDisplayName</key><string>UsageBar</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.1</string>
-    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleShortVersionString</key><string>1.2.0</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
@@ -61,7 +61,14 @@ codesign --verify --deep --strict "$APP" >/dev/null 2>&1 && echo "    signature 
 
 echo "built $APP"
 
-if [ "${1:-}" = "--install" ]; then
+if [ "${1:-}" = "--zip" ] || [ "${2:-}" = "--zip" ]; then
+    ZIP="$DIST/${APP_NAME}.app.zip"
+    rm -f "$ZIP"
+    ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+    echo "packaged $ZIP"
+fi
+
+if [ "${1:-}" = "--install" ] || [ "${2:-}" = "--install" ]; then
     DEST="$HOME/Applications"
     mkdir -p "$DEST"
     echo "==> installing to $DEST/$APP_NAME.app"
