@@ -1,8 +1,10 @@
 import Foundation
-import Security
 
 /// Keys live only in the user's login Keychain, stored under services named
 /// UsageBar-<provider>. Nothing here ever logs or persists a key elsewhere.
+/// Uses Apple-signed `/usr/bin/security` (passing secrets over stdin via `-i`
+/// and `-X` hex encoding so they never appear in process arguments) so ad-hoc
+/// local rebuilds of UsageBar never trigger repeated Keychain ACL prompts.
 public enum ProviderKeyKind: String, CaseIterable, Identifiable, Sendable {
     case gemini
     case minimax
@@ -30,23 +32,7 @@ public enum ProviderKeyKind: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum ProviderKeys {
-    private static var geminiQuery: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: ProviderKeyKind.gemini.service,
-            kSecAttrAccount as String: "usagebar"
-        ]
-    }
-
     public static func load(_ kind: ProviderKeyKind) -> String? {
-        if kind == .gemini {
-            var value: CFTypeRef?
-            var query = geminiQuery
-            query[kSecReturnData as String] = true
-            guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess,
-                  let data = value as? Data else { return nil }
-            return String(data: data, encoding: .utf8)
-        }
         let result = Shell.run("/usr/bin/security", ["find-generic-password", "-s", kind.service, "-w"])
         guard result.status == 0 else { return nil }
         let secret = String(decoding: result.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -54,36 +40,34 @@ public enum ProviderKeys {
     }
 
     public static func hasKey(_ kind: ProviderKeyKind) -> Bool {
-        if kind == .gemini { return SecItemCopyMatching(geminiQuery as CFDictionary, nil) == errSecSuccess }
         // Existence check without -w, so viewing Settings never prompts for access.
         return Shell.run("/usr/bin/security", ["find-generic-password", "-s", kind.service]).status == 0
     }
 
     @discardableResult
     public static func save(_ key: String, for kind: ProviderKeyKind) -> Bool {
+        let secret: String
         if kind == .gemini {
             guard let cookies = GeminiWebClient.sessionCookies(from: key) else { return false }
-            let query = geminiQuery
-            let value = [kSecValueData as String: Data(cookies.utf8)]
-            let status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
-            if status != errSecItemNotFound { return status == errSecSuccess }
-            return SecItemAdd(query.merging(value) { _, new in new } as CFDictionary, nil) == errSecSuccess
+            secret = cookies
+        } else {
+            let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return false }
+            secret = trimmed
         }
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        let result = Shell.run(
-            "/usr/bin/security",
-            ["add-generic-password", "-U", "-s", kind.service, "-a", "usagebar", "-w", trimmed]
-        )
+
+        // Replace any legacy item (e.g. one created with a stale ad-hoc ACL) so
+        // the Keychain entry is cleanly owned by /usr/bin/security.
+        _ = Shell.run("/usr/bin/security", ["delete-generic-password", "-s", kind.service])
+
+        let hex = Data(secret.utf8).map { String(format: "%02x", $0) }.joined()
+        let command = "add-generic-password -U -s \(kind.service) -a usagebar -X \(hex)\n"
+        let result = Shell.run("/usr/bin/security", ["-i"], stdin: Data(command.utf8))
         return result.status == 0
     }
 
     @discardableResult
     public static func delete(_ kind: ProviderKeyKind) -> Bool {
-        if kind == .gemini {
-            let status = SecItemDelete(geminiQuery as CFDictionary)
-            return status == errSecSuccess || status == errSecItemNotFound
-        }
         let result = Shell.run("/usr/bin/security", ["delete-generic-password", "-s", kind.service])
         return result.status == 0 || result.status == 44
     }
