@@ -53,6 +53,40 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Updates") {
+                LabeledContent("Installed version", value: "v\(AppUpdater.currentVersion())")
+                Toggle("Automatically check for updates", isOn: Binding(
+                    get: { store.settings.autoCheckUpdates },
+                    set: { store.settings.autoCheckUpdates = $0 }
+                ))
+                Toggle("Auto-install updates when available", isOn: Binding(
+                    get: { store.settings.autoInstallUpdates },
+                    set: { store.settings.autoInstallUpdates = $0 }
+                ))
+                .disabled(!store.settings.autoCheckUpdates)
+                HStack(spacing: 8) {
+                    Button("Check for Updates") {
+                        store.checkForUpdates(manual: true)
+                    }
+                    .disabled(store.isCheckingUpdates || store.isInstallingUpdate)
+                    if let release = store.availableUpdate {
+                        Button(release.zipDownloadURL != nil ? "Install v\(release.version)" : "Open Release v\(release.version)") {
+                            store.installAvailableUpdate()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(store.isInstallingUpdate)
+                    }
+                    if store.isCheckingUpdates || store.isInstallingUpdate {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                if let msg = store.updateStatusMessage {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(store.availableUpdate != nil ? Color.green : Color.secondary)
+                }
+            }
+
             Section("Gemini") {
                 LabeledContent("Gemini Code Assist CLI") {
                     Text(store.hasGeminiOAuth ? "~/.gemini/oauth_creds.json detected (enterprise only)" : "optional — enterprise Code Assist CLI (~/.gemini/oauth_creds.json)")
