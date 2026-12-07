@@ -115,6 +115,11 @@ struct PopoverView: View {
 
             Menu {
                 Button("Settings…") { openSettings() }
+                if let release = store.availableUpdate {
+                    Button("Install Update v\(release.version)…") { store.installAvailableUpdate() }
+                } else {
+                    Button("Check for Updates…") { store.checkForUpdates(manual: true) }
+                }
                 Divider()
                 Button("Open pricing.json…") { store.openPricingFile() }
                 Button("Show pricing file in Finder") { store.revealPricingFile() }

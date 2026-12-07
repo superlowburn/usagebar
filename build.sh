@@ -61,7 +61,14 @@ codesign --verify --deep --strict "$APP" >/dev/null 2>&1 && echo "    signature 
 
 echo "built $APP"
 
-if [ "${1:-}" = "--install" ]; then
+if [ "${1:-}" = "--zip" ] || [ "${2:-}" = "--zip" ]; then
+    ZIP="$DIST/${APP_NAME}.app.zip"
+    rm -f "$ZIP"
+    ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+    echo "packaged $ZIP"
+fi
+
+if [ "${1:-}" = "--install" ] || [ "${2:-}" = "--install" ]; then
     DEST="$HOME/Applications"
     mkdir -p "$DEST"
     echo "==> installing to $DEST/$APP_NAME.app"

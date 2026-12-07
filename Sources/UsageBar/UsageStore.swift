@@ -8,6 +8,8 @@ final class AppSettings: ObservableObject {
     @AppStorage("labelMode") var labelModeRaw: String = LabelMode.icon.rawValue
     @AppStorage("refreshMinutes") var refreshMinutes: Int = 5
     @AppStorage("showModelBreakdown") var showModelBreakdown: Bool = true
+    @AppStorage("autoCheckUpdates") var autoCheckUpdates: Bool = true
+    @AppStorage("autoInstallUpdates") var autoInstallUpdates: Bool = false
 
     enum LabelMode: String, CaseIterable, Identifiable {
         case icon
@@ -53,12 +55,17 @@ final class UsageStore: ObservableObject {
     @Published private(set) var geminiConnectStatus: String?
     @Published private(set) var geminiNeedsPrivacyAccess = false
     @Published private(set) var modelPulses: [ProviderKind: ModelPulseReading] = [:]
+    @Published private(set) var availableUpdate: UpdateRelease?
+    @Published private(set) var isCheckingUpdates = false
+    @Published private(set) var isInstallingUpdate = false
+    @Published private(set) var updateStatusMessage: String?
 
     let settings = AppSettings()
     private var timer: Timer?
     private var cancellables = Set<AnyCancellable>()
     private var lastQuotaFetch: Date?
     private var lastPulseFetch: Date?
+    private var lastUpdateCheck: Date?
     private var quotaBackoffUntil: Date?
     private var geminiSessionChanged = false
 
@@ -83,13 +90,89 @@ final class UsageStore: ObservableObject {
     func start() {
         scheduleTimer()
         refresh(reason: "launch")
+        if settings.autoCheckUpdates {
+            checkForUpdates(manual: false)
+        }
+    }
+
+    func checkForUpdates(manual: Bool) {
+        guard !isCheckingUpdates && !isInstallingUpdate else { return }
+        if !manual, let last = lastUpdateCheck, Date().timeIntervalSince(last) < 6 * 3600 {
+            return
+        }
+        isCheckingUpdates = true
+        if manual {
+            updateStatusMessage = "Checking GitHub releases…"
+        }
+        let current = AppUpdater.currentVersion()
+        let autoInstall = settings.autoInstallUpdates
+        Task.detached(priority: .utility) {
+            do {
+                let release = try await AppUpdater.checkLatest(currentVersion: current)
+                await MainActor.run {
+                    self.lastUpdateCheck = Date()
+                    self.isCheckingUpdates = false
+                    self.availableUpdate = release
+                    if let release {
+                        self.updateStatusMessage = "Update v\(release.version) available (current v\(current))."
+                        if !manual && autoInstall && release.zipDownloadURL != nil {
+                            self.installAvailableUpdate()
+                        }
+                    } else if manual {
+                        self.updateStatusMessage = "UsageBar v\(current) is up to date."
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.isCheckingUpdates = false
+                    if manual {
+                        self.updateStatusMessage = error.localizedDescription
+                    }
+                }
+            }
+        }
+    }
+
+    func installAvailableUpdate() {
+        guard let release = availableUpdate, !isInstallingUpdate else { return }
+        guard release.zipDownloadURL != nil else {
+            NSWorkspace.shared.open(release.htmlURL)
+            return
+        }
+        isInstallingUpdate = true
+        updateStatusMessage = "Downloading UsageBar v\(release.version)…"
+        Task.detached(priority: .userInitiated) {
+            do {
+                let installedURL = try await AppUpdater.downloadAndInstall(release: release)
+                await MainActor.run {
+                    self.updateStatusMessage = "Installed v\(release.version). Relaunching…"
+                    let config = NSWorkspace.OpenConfiguration()
+                    config.createsNewApplicationInstance = true
+                    NSWorkspace.shared.openApplication(at: installedURL, configuration: config) { _, _ in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            NSApplication.shared.terminate(nil)
+                        }
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.isInstallingUpdate = false
+                    self.updateStatusMessage = error.localizedDescription
+                }
+            }
+        }
     }
 
     func scheduleTimer() {
         timer?.invalidate()
         let minutes = max(1, settings.refreshMinutes)
         timer = Timer.scheduledTimer(withTimeInterval: Double(minutes) * 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh(reason: "timer") }
+            Task { @MainActor in
+                self?.refresh(reason: "timer")
+                if self?.settings.autoCheckUpdates == true {
+                    self?.checkForUpdates(manual: false)
+                }
+            }
         }
         timer?.tolerance = 15
     }
