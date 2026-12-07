@@ -93,13 +93,13 @@ struct PopoverView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("Usage")
-                .font(.system(size: 13, weight: .semibold))
+            Text("UsageBar")
+                .font(.system(size: 13, weight: .bold))
             if store.isScanning {
                 ProgressView().controlSize(.small)
             }
             Spacer()
-            Text(Format.relative(store.snapshot.scannedAt))
+            Text("Updated \(Format.relative(store.snapshot.scannedAt))")
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
                 .help("Last local scan · \(store.snapshot.fileCount) log files")
@@ -135,14 +135,32 @@ struct PopoverView: View {
             .help("Settings")
         }
         .padding(.horizontal, 14)
-        .padding(.top, 8)
+        .padding(.top, 10)
         .padding(.bottom, 8)
+    }
+
+    private func isOptionalUnconnected(_ kind: ProviderKind) -> Bool {
+        if kind == .deepseek {
+            guard let b = store.balances[.deepseek] else { return true }
+            return b.error == "Add key in Settings" && !b.isAvailable
+        }
+        if kind == .minimax {
+            guard let q = store.snapshot.quotas[.minimax] else { return !store.hasKey(.minimax) }
+            return !q.hasWindows && (q.error == "Add key in Settings" || !store.hasKey(.minimax))
+        }
+        return false
     }
 
     private func cardStack(now: Date) -> some View {
         let totals = store.totals(for: period)
-        return VStack(alignment: .leading, spacing: 4) {
-            ForEach([ProviderKind.claude, .codex, .gemini, .minimax]) { kind in
+        let visibleQuotaKinds = [ProviderKind.claude, .codex, .gemini, .minimax].filter { !isOptionalUnconnected($0) }
+        let showDeepSeek = !isOptionalUnconnected(.deepseek)
+        var unconnectedNames: [String] = []
+        if !showDeepSeek { unconnectedNames.append("DeepSeek") }
+        if isOptionalUnconnected(.minimax) { unconnectedNames.append("MiniMax") }
+
+        return VStack(alignment: .leading, spacing: 7) {
+            ForEach(visibleQuotaKinds) { kind in
                 QuotaCardView(
                     kind: kind,
                     quota: store.snapshot.quotas[kind],
@@ -154,18 +172,46 @@ struct PopoverView: View {
                     isExpanded: expanded.contains(kind),
                     hasLocalLogs: store.snapshot.activities[kind]?.sourceFiles ?? 0 > 0,
                     openSettings: openSettings,
+                    reconnectGemini: { store.connectGeminiFromChrome() },
                     toggle: { toggle(kind) }
                 )
             }
-            BalanceCardView(
-                balance: store.balances[.deepseek],
-                pulse: store.modelPulses[.deepseek],
-                burn: store.burn,
-                openSettings: openSettings
-            )
+            if showDeepSeek {
+                BalanceCardView(
+                    balance: store.balances[.deepseek],
+                    pulse: store.modelPulses[.deepseek],
+                    burn: store.burn,
+                    openSettings: openSettings
+                )
+            }
+            if !unconnectedNames.isEmpty {
+                Button(action: openSettings) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus.circle")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Text("Connect \(unconnectedNames.joined(separator: " or "))")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("Add →")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                            .foregroundStyle(Color.primary.opacity(0.14))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(.horizontal, 14)
-        .padding(.bottom, 6)
+        .padding(.bottom, 8)
     }
 
     private var usageSection: some View {
@@ -240,31 +286,43 @@ struct QuotaCardView: View {
     let isExpanded: Bool
     let hasLocalLogs: Bool
     let openSettings: () -> Void
+    let reconnectGemini: () -> Void
     let toggle: () -> Void
 
+    private var isLimitReached: Bool {
+        guard let quota, !quota.windows.isEmpty else { return false }
+        return quota.windows.contains { $0.leftPercent <= 0.5 }
+    }
+
+    private var isGeminiExpired: Bool {
+        kind == .gemini && (quota?.error?.localizedCaseInsensitiveContains("expired") == true)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             titleRow
-            if let quota, !quota.windows.isEmpty {
+            if isGeminiExpired {
+                inlineFixRow(message: "Session expired", buttonTitle: "Reconnect", action: reconnectGemini)
+            } else if let quota, !quota.windows.isEmpty {
                 ForEach(quota.windows) { window in
                     windowRow(window)
                 }
                 if let error = quota.error {
                     Text(error)
-                        .font(.system(size: 9))
+                        .font(.system(size: 10))
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else if let error = quota?.error,
                       kind == .gemini || error == "Add key in Settings" {
-                connectionRow(error)
+                connectionRow(kind == .gemini ? "Not connected yet" : error)
             } else if let quota, let error = quota.error {
                 Text(error)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Checking quota…")
+                Text("Checking limit…")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
@@ -273,9 +331,16 @@ struct QuotaCardView: View {
                 if isExpanded { breakdown }
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.045)))
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 11)
+                .fill(isLimitReached ? Color.red.opacity(0.07) : Color.primary.opacity(0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11)
+                .strokeBorder(isLimitReached ? Color.red.opacity(0.28) : Color.primary.opacity(0.07), lineWidth: 1)
+        )
     }
 
     private var titleRow: some View {
@@ -286,29 +351,44 @@ struct QuotaCardView: View {
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(ProviderTheme.color(for: kind))
             }
-            .frame(width: 17, height: 17)
+            .frame(width: 18, height: 18)
 
             Text(kind.displayName)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 12.5, weight: .semibold))
 
             if let plan = quota?.planName {
-                Text(plan)
-                    .font(.system(size: 9, weight: .semibold))
+                Text(plan.uppercased())
+                    .font(.system(size: 8.5, weight: .bold))
                     .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
+                    .padding(.vertical, 1.5)
                     .background(Capsule().fill(ProviderTheme.color(for: kind).opacity(0.16)))
                     .foregroundStyle(ProviderTheme.color(for: kind))
             }
+            Spacer()
             if let pulse {
                 LoboPulseDot(pulse: pulse)
-            }
-            Spacer()
-            if let quota, quota.hasWindows {
-                Text(quota.error != nil ? "stale" : quota.source.label)
+            } else if let quota, quota.hasWindows, !quota.isLive {
+                Text("cached")
                     .font(.system(size: 9))
-                    .foregroundStyle(quota.isLive ? Color.secondary : Color.orange)
+                    .foregroundStyle(.orange)
             }
         }
+    }
+
+    private func inlineFixRow(message: String, buttonTitle: String, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(message)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.orange)
+            Spacer()
+            Button(buttonTitle, action: action)
+                .font(.system(size: 10, weight: .semibold))
+                .controlSize(.mini)
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 7).fill(Color.orange.opacity(0.12)))
     }
 
     private func connectionRow(_ message: String) -> some View {
@@ -318,31 +398,50 @@ struct QuotaCardView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
-            Button("Settings…", action: openSettings)
+            Button(kind == .gemini ? "Connect…" : "Settings…", action: openSettings)
                 .controlSize(.mini)
-                .buttonStyle(.borderless)
+                .buttonStyle(.bordered)
         }
     }
 
     private func windowRow(_ window: QuotaWindow) -> some View {
         let color = ProviderTheme.severity(window.leftPercent)
-        return HStack(spacing: 8) {
-            Text(window.displayLabel)
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 4)
-            if let reset = window.resetsAt {
-                let countdown = Countdown.short(until: reset, now: now)
-                Text("Resets in \(countdown)")
-                    .foregroundStyle(.secondary)
-                    .help(reset.formatted(date: .abbreviated, time: .shortened))
-            }
-            Text("\(QuotaSummary.percentText(window.leftPercent)) left")
-                .fontWeight(.semibold)
-                .foregroundStyle(color)
-                .frame(minWidth: 63, alignment: .trailing)
+        let fraction = max(0.02, min(1.0, window.leftPercent / 100.0))
+        let isEmpty = window.leftPercent <= 0.5
+        let labelText = isEmpty ? "Limit reached" : "\(window.displayLabel) limit"
+        let resetText: String? = window.resetsAt.map { reset in
+            let cd = Countdown.short(until: reset, now: now)
+            return cd == "due" ? "Resetting now" : "Resets in \(cd)"
         }
-        .font(.system(size: 11))
-        .monospacedDigit()
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(labelText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(isEmpty ? color : .secondary)
+                Spacer(minLength: 4)
+                Text("\(QuotaSummary.percentText(window.leftPercent)) left")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(color)
+                    .monospacedDigit()
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.1))
+                    Capsule()
+                        .fill(color)
+                        .frame(width: max(4, geo.size.width * fraction))
+                }
+            }
+            .frame(height: 6)
+
+            if let resetText {
+                Text(resetText)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .help(window.resetsAt?.formatted(date: .abbreviated, time: .shortened) ?? "")
+            }
+        }
     }
 
     private var localLine: some View {
@@ -366,16 +465,12 @@ struct QuotaCardView: View {
 
     private var localText: String {
         let label = period == .today ? "Today" : period.title
-        guard hasLocalLogs else {
-            return "No local \(kind.displayName) token log on this Mac"
-        }
-        guard let detail, detail.availability.isAvailable else {
-            return "No local token log on this Mac"
-        }
+        guard hasLocalLogs else { return "Idle" }
+        guard let detail, detail.availability.isAvailable else { return "Idle" }
         guard detail.hasActivity else {
-            return "No \(kind.displayName) tokens \(period == .today ? "today" : "in this range")"
+            return period == .today ? "Idle today" : "Idle (\(period.title.lowercased()))"
         }
-        return "\(label): \(Format.tokens(detail.tokens.total)) tokens · \(Format.money(detail.cost, symbol: symbol)) est."
+        return "\(label): \(Format.money(detail.cost, symbol: symbol)) est. · \(Format.tokens(detail.tokens.total)) tok"
     }
 
     private var breakdown: some View {
@@ -517,6 +612,14 @@ struct LoboPulseDot: View {
         }
     }
 
+    private var label: String {
+        switch pulse.status {
+        case .green: return "Solid"
+        case .yellow: return "Mixed"
+        case .red: return "Rough day"
+        }
+    }
+
     var body: some View {
         Button {
             NSWorkspace.shared.open(LoboPulseClient.siteURL)
@@ -524,14 +627,12 @@ struct LoboPulseDot: View {
             HStack(spacing: 4) {
                 Circle()
                     .fill(dotColor)
-                    .frame(width: 7, height: 7)
-                if pulse.status != .green {
-                    Text(pulse.status == .red ? "nerfed?" : "mixed")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(dotColor)
-                }
+                    .frame(width: 6, height: 6)
+                Text(label)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(dotColor)
             }
-            .padding(.horizontal, pulse.status == .green ? 3 : 5)
+            .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(Capsule().fill(dotColor.opacity(0.14)))
         }
