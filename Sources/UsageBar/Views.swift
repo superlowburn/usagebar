@@ -57,26 +57,52 @@ struct MenuBarLabelView: View {
     }
 }
 
+private struct ContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct PopoverView: View {
     @ObservedObject var store: UsageStore
     var openSettings: () -> Void = {}
     var heightLimit: CGFloat?
+    var onPreferredHeight: ((CGFloat) -> Void)? = nil
     @State private var period: Period = .today
     @State private var expanded: Set<ProviderKind> = []
+    @State private var measuredHeight: CGFloat = 0
 
     var body: some View {
+        let limit = heightLimit ?? 900
+        let needsScroll = measuredHeight > limit + 1
+        let targetHeight: CGFloat? = measuredHeight > 0 ? min(measuredHeight, limit) : nil
+
         Group {
-            if let heightLimit {
-                ViewThatFits(in: .vertical) {
-                    content.fixedSize(horizontal: false, vertical: true)
-                    ScrollView { content }
+            if needsScroll {
+                ScrollView(.vertical) {
+                    measuredContent
                 }
-                .frame(maxHeight: heightLimit)
             } else {
-                content
+                measuredContent
             }
         }
-        .frame(width: 384)
+        .frame(width: 384, height: targetHeight, alignment: .top)
+        .onPreferenceChange(ContentHeightKey.self) { height in
+            guard height > 0 else { return }
+            measuredHeight = height
+            onPreferredHeight?(height)
+        }
+    }
+
+    private var measuredContent: some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(key: ContentHeightKey.self, value: geo.size.height)
+                }
+            )
     }
 
     private var content: some View {

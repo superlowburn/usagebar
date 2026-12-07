@@ -147,7 +147,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.diag("didShow STATE shown=1")
         }
 
-        popover.contentViewController = NSHostingController(
+        let maxHeight = max(480, ((statusItem?.button?.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 800) - 48)
+        let hosting = NSHostingController(
             rootView: PopoverView(
                 store: store,
                 openSettings: { [weak self] in
@@ -155,9 +156,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.popover.performClose(nil)
                     SettingsWindow.shared.show(store: self.store)
                 },
-                heightLimit: min(760, (NSScreen.main?.visibleFrame.height ?? 720) - 28)
+                heightLimit: maxHeight,
+                onPreferredHeight: { [weak self] h in
+                    guard let self else { return }
+                    let target = NSSize(width: 384, height: min(max(220, ceil(h)), maxHeight))
+                    if abs(self.popover.contentSize.height - target.height) > 1 {
+                        self.popover.contentSize = target
+                    }
+                }
             )
         )
+        hosting.sizingOptions = [.preferredContentSize]
+        popover.contentViewController = hosting
     }
 
     private func statusText() -> (String, NSColor) {
