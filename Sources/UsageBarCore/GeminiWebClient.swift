@@ -1,11 +1,15 @@
+import CryptoKit
 import Foundation
 
 public enum GeminiWebClient {
-    public static let usagePage = URL(string: "https://gemini.google.com/usage")!
+    public static let usagePage = URL(string: "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models")!
     public static let missingSession = "Connect Gemini in Settings"
     static let expiredSession = "Gemini session expired. Update it in Settings."
     static let rotateCookiesURL = URL(string: "https://accounts.google.com/RotateCookies")!
     private static let rotateCookiesBody = Data(#"[000,"-0000000000000000000"]"#.utf8)
+    private static let antigravityOrigin = "https://antigravity.google.com"
+    private static let antigravityAPIKey = "AIzaSyCUicsvglkMf8CM2MPlGjopIcIxu3VJEDU"
+    private static let antigravityQuotaEndpoint = URL(string: "https://aicode.clients6.google.com/$rpc/google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/GetUserQuotaSummary")!
     private static let proactiveRotateInterval: TimeInterval = 8 * 60
     private static let rotationLock = NSLock()
     private static var lastProactiveRotation: Date = .distantPast
@@ -31,7 +35,16 @@ public enum GeminiWebClient {
         if header.lowercased().hasPrefix("cookie:") { header.removeFirst("cookie:".count) }
 
         let pairs = header.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
-        let cookies = ["__Secure-1PSID=", "__Secure-1PSIDTS="].compactMap { prefix in
+        let allowedPrefixes = [
+            "__Secure-1PSID=",
+            "__Secure-1PSIDTS=",
+            "SAPISID=",
+            "__Secure-1PAPISID=",
+            "__Secure-3PAPISID=",
+            "__Secure-3PSID=",
+            "__Secure-3PSIDTS="
+        ]
+        let cookies = allowedPrefixes.compactMap { prefix in
             pairs.first { pair in
                 pair.hasPrefix(prefix) && pair.count > prefix.count
                     && pair.utf8.allSatisfy { (33...126).contains($0) }
@@ -50,10 +63,15 @@ public enum GeminiWebClient {
     }
 
     static func mergingPSIDTS(_ newValue: String, into cookieHeader: String) -> String? {
-        guard let primary = primarySessionCookie(from: cookieHeader) else { return nil }
+        guard let normalized = sessionCookies(from: cookieHeader) else { return nil }
         let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
-        return sessionCookies(from: "\(primary); __Secure-1PSIDTS=\(trimmed)")
+        var pairs = normalized
+            .split(separator: ";")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("__Secure-1PSIDTS=") }
+        pairs.append("__Secure-1PSIDTS=\(trimmed)")
+        return sessionCookies(from: pairs.joined(separator: "; "))
     }
 
     static func extractPSIDTS(from response: HTTPURLResponse, url: URL) -> String? {
@@ -82,7 +100,7 @@ public enum GeminiWebClient {
     }
 
     private static func cookieHeader(fromCopiedRequest request: String) -> String? {
-        let expected = #"^curl\s+['"]https://gemini\.google\.com/_/BardChatUi/data/batchexecute\?"#
+        let expected = #"^curl\s+['"]https://(gemini\.google\.com/_/BardChatUi/data/batchexecute\?|aicode\.clients6\.google\.com/|antigravity\.google\.com/)"#
         guard request.range(of: expected, options: .regularExpression) != nil else { return nil }
         let option = try! NSRegularExpression(pattern: #"\s(-b|--cookie|-H|--header)\s+(['"])([^\r\n]*?)\2"#)
         for match in option.matches(in: request, range: NSRange(request.startIndex..., in: request)) {
@@ -178,7 +196,187 @@ public enum GeminiWebClient {
         rotationLock.unlock()
     }
 
+    private static func sapisidAuthHeader(from cookies: String, origin: String = antigravityOrigin, now: Date = Date()) -> String? {
+        let map = Dictionary(
+            cookies.split(separator: ";").compactMap { raw -> (String, String)? in
+                let trimmed = raw.trimmingCharacters(in: .whitespaces)
+                guard let eq = trimmed.firstIndex(of: "=") else { return nil }
+                let k = String(trimmed[..<eq])
+                let v = String(trimmed[trimmed.index(after: eq)...])
+                return v.isEmpty ? nil : (k, v)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let ts = Int(now.timeIntervalSince1970)
+        func hashPart(_ scheme: String, _ value: String) -> String {
+            let input = "\(ts) \(value) \(origin)"
+            let digest = Insecure.SHA1.hash(data: Data(input.utf8))
+            let hex = digest.map { String(format: "%02x", $0) }.joined()
+            return "\(scheme) \(ts)_\(hex)"
+        }
+        var parts: [String] = []
+        if let v = map["SAPISID"] ?? map["__Secure-3PAPISID"] {
+            parts.append(hashPart("SAPISIDHASH", v))
+        }
+        if let v = map["__Secure-1PAPISID"] {
+            parts.append(hashPart("SAPISID1PHASH", v))
+        }
+        if let v = map["__Secure-3PAPISID"] {
+            parts.append(hashPart("SAPISID3PHASH", v))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    private static func executeAntigravityQuotaQuery(cookies: String, session: URLSession) async -> QueryAttempt? {
+        guard let auth = sapisidAuthHeader(from: cookies) else { return nil }
+        var request = URLRequest(url: antigravityQuotaEndpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.httpBody = Data("[]".utf8)
+        request.setValue(cookies, forHTTPHeaderField: "Cookie")
+        request.setValue(auth, forHTTPHeaderField: "Authorization")
+        request.setValue(antigravityAPIKey, forHTTPHeaderField: "X-Goog-Api-Key")
+        request.setValue("application/json+protobuf", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json+protobuf", forHTTPHeaderField: "Accept")
+        request.setValue(antigravityOrigin, forHTTPHeaderField: "Origin")
+        request.setValue("\(antigravityOrigin)/", forHTTPHeaderField: "Referer")
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return nil }
+            let updatedCookies = extractPSIDTS(from: http, url: antigravityQuotaEndpoint)
+                .flatMap { mergingPSIDTS($0, into: cookies) }
+            switch http.statusCode {
+            case 200:
+                let quota = parseAntigravityQuotaSummary(data)
+                if quota.hasWindows {
+                    return QueryAttempt(quota: quota, needsRotation: false, updatedCookies: updatedCookies)
+                }
+                return nil
+            case 401, 403:
+                return QueryAttempt(quota: unavailable(expiredSession), needsRotation: true, updatedCookies: updatedCookies)
+            default:
+                return nil
+            }
+        } catch {
+            return nil
+        }
+    }
+
+    static func parseAntigravityQuotaSummary(_ data: Data) -> PlanQuota {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [Any],
+              let summary = root.first as? [Any],
+              let response = summary.first as? [Any] else {
+            return unavailable("Antigravity quota response changed")
+        }
+
+        // response: [buckets, bucketGroups, planName, ...]
+        let planName = response.count > 2 ? (response[2] as? String).flatMap { $0.isEmpty ? nil : $0 } : nil
+        var allBuckets: [(group: String?, raw: [Any])] = []
+
+        if response.count > 1, let groups = response[1] as? [[Any]] {
+            for group in groups {
+                let groupName = group.count > 1 ? (group[1] as? String) : nil
+                if let items = group.first as? [[Any]] {
+                    for item in items {
+                        allBuckets.append((groupName, item))
+                    }
+                }
+            }
+        }
+        if allBuckets.isEmpty, let buckets = response.first as? [[Any]] {
+            for item in buckets {
+                allBuckets.append((nil, item))
+            }
+        }
+
+        // Prefer Gemini Models group if present; otherwise take all buckets.
+        let geminiBuckets = allBuckets.filter { entry in
+            guard let g = entry.group?.lowercased() else { return false }
+            return g.contains("gemini")
+        }
+        let selected = geminiBuckets.isEmpty ? allBuckets : geminiBuckets
+
+        var windows: [QuotaWindow] = []
+        for entry in selected {
+            let b = entry.raw
+            let bucketId = b.count > 0 ? (b[0] as? String ?? "") : ""
+            let displayName = b.count > 1 ? (b[1] as? String ?? "") : ""
+            let windowStr = b.count > 2 ? (b[2] as? String ?? "") : ""
+            guard b.count > 3, let remainingFraction = doubleValue(b[3]) else { continue }
+            let clampedRemaining = max(0, min(1, remainingFraction))
+            let usedPercent = (1 - clampedRemaining) * 100
+
+            var resetsAt: Date?
+            if b.count > 5 {
+                resetsAt = parseProtoTimestamp(b[5])
+            }
+
+            let combinedName = "\(displayName) \(windowStr) \(bucketId)".lowercased()
+            let (label, seconds): (String, Int?)
+            if combinedName.contains("five") || combinedName.contains("5-hour") || combinedName.contains("5h") || combinedName.contains("5 hour") {
+                (label, seconds) = ("5-hour", 5 * 3600)
+            } else if combinedName.contains("week") || combinedName.contains("7d") {
+                (label, seconds) = ("Weekly", 7 * 86400)
+            } else if !displayName.isEmpty {
+                (label, seconds) = (displayName, nil)
+            } else {
+                (label, seconds) = (bucketId.isEmpty ? "Quota" : bucketId, nil)
+            }
+
+            let id = bucketId.isEmpty ? label : bucketId
+            windows.append(QuotaWindow(
+                id: id,
+                label: label,
+                usedPercent: usedPercent,
+                windowSeconds: seconds,
+                resetsAt: resetsAt
+            ))
+        }
+
+        // Put 5-hour before Weekly to match UsageBar's standard ordering.
+        windows.sort { a, b in
+            let rank: (QuotaWindow) -> Int = { w in
+                if w.label == "5-hour" { return 0 }
+                if w.label == "Weekly" { return 1 }
+                return 2
+            }
+            return rank(a) < rank(b)
+        }
+
+        guard !windows.isEmpty else {
+            return unavailable("Antigravity reported no Gemini quota windows")
+        }
+        return PlanQuota(provider: .gemini, planName: planName, windows: windows, source: .live)
+    }
+
+    private static func doubleValue(_ any: Any) -> Double? {
+        if let d = any as? Double { return d }
+        if let n = any as? NSNumber { return n.doubleValue }
+        if let s = any as? String { return Double(s) }
+        return nil
+    }
+
+    private static func parseProtoTimestamp(_ any: Any) -> Date? {
+        if let arr = any as? [Any], let first = arr.first {
+            if let s = first as? String, let secs = Double(s) {
+                return Date(timeIntervalSince1970: secs)
+            }
+            if let n = first as? NSNumber {
+                return Date(timeIntervalSince1970: n.doubleValue)
+            }
+        }
+        if let s = any as? String {
+            if let secs = Double(s) { return Date(timeIntervalSince1970: secs) }
+            return ISOClock.date(from: s)
+        }
+        return nil
+    }
+
     private static func executeUsageQuery(cookies: String, session: URLSession) async -> QueryAttempt {
+        if let antigravity = await executeAntigravityQuotaQuery(cookies: cookies, session: session) {
+            return antigravity
+        }
+
         var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue(cookies, forHTTPHeaderField: "Cookie")
         request.setValue("application/json", forHTTPHeaderField: "Accept")

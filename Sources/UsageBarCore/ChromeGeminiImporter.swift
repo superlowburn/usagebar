@@ -165,8 +165,7 @@ public enum ChromeGeminiImporter {
         var candidates: [ProfileCandidate] = []
         var sawEncryptedFailure = false
         for entry in rawByProfile {
-            var psid: (value: String, lastAccess: Int64)?
-            var psidts: (value: String, lastAccess: Int64)?
+            var found: [String: (value: String, lastAccess: Int64)] = [:]
             for row in entry.rows {
                 let decoded: String?
                 if !row.plainValue.isEmpty {
@@ -178,20 +177,27 @@ public enum ChromeGeminiImporter {
                     decoded = nil
                 }
                 guard let value = decoded, !value.isEmpty else { continue }
-                if row.name == "__Secure-1PSID" && psid == nil {
-                    psid = (value, row.lastAccessUTC)
-                } else if row.name == "__Secure-1PSIDTS" && psidts == nil {
-                    psidts = (value, row.lastAccessUTC)
+                if found[row.name] == nil {
+                    found[row.name] = (value, row.lastAccessUTC)
                 }
             }
-            guard let psid else { continue }
-            var parts = ["__Secure-1PSID=\(psid.value)"]
-            if let psidts {
-                parts.append("__Secure-1PSIDTS=\(psidts.value)")
+            guard let psid = found["__Secure-1PSID"] else { continue }
+            let orderedNames = [
+                "__Secure-1PSID",
+                "__Secure-1PSIDTS",
+                "SAPISID",
+                "__Secure-1PAPISID",
+                "__Secure-3PAPISID",
+                "__Secure-3PSID",
+                "__Secure-3PSIDTS"
+            ]
+            let parts = orderedNames.compactMap { name -> String? in
+                guard let item = found[name] else { return nil }
+                return "\(name)=\(item.value)"
             }
             let header = parts.joined(separator: "; ")
             if let validated = GeminiWebClient.sessionCookies(from: header) {
-                let latest = max(psid.lastAccess, psidts?.lastAccess ?? 0)
+                let latest = max(psid.lastAccess, found["__Secure-1PSIDTS"]?.lastAccess ?? 0)
                 candidates.append(ProfileCandidate(
                     profileName: entry.profileName,
                     cookies: validated,
@@ -292,13 +298,19 @@ public enum ChromeGeminiImporter {
         let sql = """
         SELECT host_key, name, value, encrypted_value, last_access_utc
         FROM cookies
-        WHERE name IN ('__Secure-1PSID', '__Secure-1PSIDTS')
-          AND host_key IN ('.google.com', 'google.com', '.gemini.google.com', 'gemini.google.com')
+        WHERE name IN (
+            '__Secure-1PSID', '__Secure-1PSIDTS',
+            'SAPISID', '__Secure-1PAPISID', '__Secure-3PAPISID',
+            '__Secure-3PSID', '__Secure-3PSIDTS'
+        )
+          AND host_key IN ('.google.com', 'google.com', '.gemini.google.com', 'gemini.google.com', '.antigravity.google.com', 'antigravity.google.com')
         ORDER BY CASE host_key
             WHEN '.google.com' THEN 0
-            WHEN 'gemini.google.com' THEN 1
-            WHEN '.gemini.google.com' THEN 2
-            ELSE 3
+            WHEN 'antigravity.google.com' THEN 1
+            WHEN '.antigravity.google.com' THEN 2
+            WHEN 'gemini.google.com' THEN 3
+            WHEN '.gemini.google.com' THEN 4
+            ELSE 5
           END,
           last_access_utc DESC
         """
