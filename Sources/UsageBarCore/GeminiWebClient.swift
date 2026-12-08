@@ -100,7 +100,7 @@ public enum GeminiWebClient {
     }
 
     private static func cookieHeader(fromCopiedRequest request: String) -> String? {
-        let expected = #"^curl\s+['"]https://(gemini\.google\.com/_/BardChatUi/data/batchexecute\?|aicode\.clients6\.google\.com/|antigravity\.google\.com/)"#
+        let expected = #"^curl\s+(?:--url\s+)?['"]https://(gemini\.google\.com/_/BardChatUi/data/batchexecute\?|aicode\.clients6\.google\.com/|antigravity\.google\.com/)"#
         guard request.range(of: expected, options: .regularExpression) != nil else { return nil }
         let option = try! NSRegularExpression(pattern: #"\s(-b|--cookie|-H|--header)\s+(['"])([^\r\n]*?)\2"#)
         for match in option.matches(in: request, range: NSRange(request.startIndex..., in: request)) {
@@ -235,6 +235,8 @@ public enum GeminiWebClient {
         request.setValue(cookies, forHTTPHeaderField: "Cookie")
         request.setValue(auth, forHTTPHeaderField: "Authorization")
         request.setValue(antigravityAPIKey, forHTTPHeaderField: "X-Goog-Api-Key")
+        request.setValue("0", forHTTPHeaderField: "X-Goog-AuthUser")
+        request.setValue("grpc-web-javascript/0.1", forHTTPHeaderField: "X-User-Agent")
         request.setValue("application/json+protobuf", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json+protobuf", forHTTPHeaderField: "Accept")
         request.setValue(antigravityOrigin, forHTTPHeaderField: "Origin")
