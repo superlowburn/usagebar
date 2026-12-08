@@ -311,6 +311,24 @@ final class GeminiWebTests: XCTestCase {
         return blob
     }
 
+    func testParsesAntigravityQuotaSummary() {
+        let body = #"""
+        [[[[],[[[
+            ["gemini-weekly","Weekly Limit Remaining","WEEKLY",0.53,null,["1797118000"]],
+            ["gemini-5h","Five Hour Limit Remaining","FIVE_HOUR",0.61,null,["1796772605"]]
+        ],"Gemini Models"],[[
+            ["claude-weekly","Weekly Limit Remaining","WEEKLY",1.0,null,["1797118000"]]
+        ],"Claude and GPT models"]],"Google AI Ultra"]]]
+        """#
+        let quota = GeminiWebClient.parseAntigravityQuotaSummary(Data(body.utf8))
+        XCTAssertEqual(quota.provider, .gemini)
+        XCTAssertEqual(quota.source, .live)
+        XCTAssertEqual(quota.planName, "Google AI Ultra")
+        XCTAssertEqual(quota.windows.map(\.label), ["5-hour", "Weekly"])
+        XCTAssertEqual(quota.windows.map { Int($0.leftPercent.rounded()) }, [61, 53])
+        XCTAssertEqual(quota.windows.first?.resetsAt, Date(timeIntervalSince1970: 1796772605))
+    }
+
     private func writeCookieDB(at url: URL, rows: [(hostKey: String, name: String, encrypted: Data, lastAccess: Int64)]) throws {
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
