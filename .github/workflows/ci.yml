@@ -16,3 +16,6 @@ jobs:
 
       - name: Build app bundle
         run: ./build.sh
+
+      - name: Smoke test packaged app bundle
+        run: dist/UsageBar.app/Contents/MacOS/UsageBar --render-screenshot /tmp/usagebar-ci-smoke.png
