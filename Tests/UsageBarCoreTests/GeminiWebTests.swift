@@ -311,22 +311,32 @@ final class GeminiWebTests: XCTestCase {
         return blob
     }
 
-    func testParsesAntigravityQuotaSummary() {
+    func testParsesAntigravityQuotaSummaryAndIgnoresDescriptionProse() throws {
+        let descriptionProse = "Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens."
         let body = #"""
         [[[[],[[[
             ["gemini-weekly","Weekly Limit Remaining","WEEKLY",0.53,null,["1797118000"]],
             ["gemini-5h","Five Hour Limit Remaining","FIVE_HOUR",0.61,null,["1796772605"]]
         ],"Gemini Models"],[[
             ["claude-weekly","Weekly Limit Remaining","WEEKLY",1.0,null,["1797118000"]]
-        ],"Claude and GPT models"]],"Google AI Ultra"]]]
+        ],"Claude and GPT models"]],"\#(descriptionProse)"]]]
         """#
         let quota = GeminiWebClient.parseAntigravityQuotaSummary(Data(body.utf8))
         XCTAssertEqual(quota.provider, .gemini)
         XCTAssertEqual(quota.source, .live)
-        XCTAssertEqual(quota.planName, "Google AI Ultra")
+        XCTAssertNil(quota.planName)
         XCTAssertEqual(quota.windows.map(\.label), ["5-hour", "Weekly"])
         XCTAssertEqual(quota.windows.map { Int($0.leftPercent.rounded()) }, [61, 53])
         XCTAssertEqual(quota.windows.first?.resetsAt, Date(timeIntervalSince1970: 1796772605))
+
+        // Cached readings from v1.3.4 that stored description prose as planName also sanitize cleanly.
+        let cachedJSON = #"""
+        {"provider":"gemini","planName":"\#(descriptionProse)","windows":[{"id":"gemini-5h","label":"5-hour","usedPercent":39}],"fetchedAt":0,"source":"live"}
+        """#
+        var decoded = try JSONDecoder().decode(PlanQuota.self, from: Data(cachedJSON.utf8))
+        decoded.planName = PlanQuota.sanitizedBadgeName(decoded.planName)
+        XCTAssertNil(decoded.planName)
+        XCTAssertEqual(PlanQuota.sanitizedBadgeName("PRO"), "PRO")
     }
 
     private func writeCookieDB(at url: URL, rows: [(hostKey: String, name: String, encrypted: Data, lastAccess: Int64)]) throws {

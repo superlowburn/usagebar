@@ -27,4 +27,33 @@ final class AppUpdaterTests: XCTestCase {
         XCTAssertEqual(rel.version, "1.2.0")
         XCTAssertEqual(rel.zipDownloadURL?.absoluteString, "https://example.com/UsageBar-1.2.0.zip")
     }
+
+    func testResolveInstallTargetUpdatesRunningAppInPlace() {
+        let home = URL(fileURLWithPath: "/Users/testuser", isDirectory: true)
+
+        // Running from /Applications/UsageBar.app updates /Applications/UsageBar.app in place.
+        let sysBundle = URL(fileURLWithPath: "/Applications/UsageBar.app", isDirectory: true)
+        XCTAssertEqual(
+            AppUpdater.resolveInstallTarget(currentBundleURL: sysBundle, homeDirectory: home, isWritableDirectory: { _ in true }),
+            sysBundle.standardizedFileURL
+        )
+
+        // Running from ~/Applications/UsageBar.app updates ~/Applications/UsageBar.app in place.
+        let userBundle = URL(fileURLWithPath: "/Users/testuser/Applications/UsageBar.app", isDirectory: true)
+        XCTAssertEqual(
+            AppUpdater.resolveInstallTarget(currentBundleURL: userBundle, homeDirectory: home, isWritableDirectory: { _ in true }),
+            userBundle.standardizedFileURL
+        )
+
+        // Running from a mounted DMG or AppTranslocation falls back to /Applications (if writable) or ~/Applications.
+        let dmgBundle = URL(fileURLWithPath: "/Volumes/UsageBar/UsageBar.app", isDirectory: true)
+        XCTAssertEqual(
+            AppUpdater.resolveInstallTarget(currentBundleURL: dmgBundle, homeDirectory: home, isWritableDirectory: { _ in true }),
+            URL(fileURLWithPath: "/Applications/UsageBar.app", isDirectory: true).standardizedFileURL
+        )
+        XCTAssertEqual(
+            AppUpdater.resolveInstallTarget(currentBundleURL: dmgBundle, homeDirectory: home, isWritableDirectory: { $0.path != "/Applications" }),
+            URL(fileURLWithPath: "/Users/testuser/Applications/UsageBar.app", isDirectory: true).standardizedFileURL
+        )
+    }
 }
