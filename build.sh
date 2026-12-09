@@ -12,6 +12,19 @@ DIST="dist"
 APP="$DIST/$APP_NAME.app"
 BUNDLE_ID="dev.usagebar.app"
 
+if [ -z "${SDKROOT:-}" ] && [ ! -d "/Applications/Xcode.app" ] && [ -d "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk" ]; then
+    ACTIVE_SDK_PATH="$(xcrun --show-sdk-path 2>/dev/null || true)"
+    RESOLVED_SDK_PATH=""
+    if [ -n "$ACTIVE_SDK_PATH" ]; then
+        RESOLVED_SDK_PATH="$(cd "$ACTIVE_SDK_PATH" 2>/dev/null && pwd -P || echo "$ACTIVE_SDK_PATH")"
+    fi
+    case "$ACTIVE_SDK_PATH:$RESOLVED_SDK_PATH" in
+        *MacOSX27*)
+            export SDKROOT="/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
+            ;;
+    esac
+fi
+
 echo "==> swift build -c $CONFIG"
 swift build -c "$CONFIG" --product UsageBar
 
@@ -43,8 +56,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key><string>$APP_NAME</string>
     <key>CFBundleDisplayName</key><string>UsageBar</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.4.1</string>
-    <key>CFBundleVersion</key><string>10</string>
+    <key>CFBundleShortVersionString</key><string>1.5.0</string>
+    <key>CFBundleVersion</key><string>11</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>

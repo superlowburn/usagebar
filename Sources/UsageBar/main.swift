@@ -8,13 +8,23 @@ final class SettingsWindow {
     static let shared = SettingsWindow()
     private var window: NSWindow?
 
-    func show(store: UsageStore) {
+    var isVisible: Bool { window?.isVisible == true }
+
+    func close() {
+        window?.orderOut(nil)
+    }
+
+    func show(store: UsageStore, tab: SettingsTab? = nil) {
+        if let tab {
+            store.selectedSettingsTab = tab
+        }
         if window == nil {
             let hosting = NSHostingController(rootView: SettingsView(store: store))
             let created = NSWindow(contentViewController: hosting)
             created.title = "UsageBar Settings"
             created.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            created.minSize = NSSize(width: 480, height: 500)
+            created.minSize = NSSize(width: 460, height: 420)
+            created.setContentSize(NSSize(width: 500, height: 590))
             created.isReleasedWhenClosed = false
             created.center()
             window = created
@@ -33,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dismissMonitors: [Any] = []
 
     static let toggleNotification = Notification.Name("dev.usagebar.toggle")
+    static let openSettingsNotification = Notification.Name("dev.usagebar.openSettings")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -54,7 +65,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.togglePopover()
+            MainActor.assumeIsolated {
+                self?.togglePopover()
+            }
+        }
+
+        DistributedNotificationCenter.default().addObserver(
+            forName: Self.openSettingsNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.menuOpenSettings()
+            }
         }
 
         store.start()
@@ -68,18 +91,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UsageStore.appendDiagnostic("status item visible=\(button.isHidden == false) frame=\(button.window?.frame.debugDescription ?? "nil")")
         }
 
-        if ProcessInfo.processInfo.arguments.contains("--settings") {
-            let connectGeminiChrome = ProcessInfo.processInfo.arguments.contains("--connect-gemini-chrome")
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--settings") {
+            let connectGeminiChrome = args.contains("--connect-gemini-chrome")
+            var requestedTab: SettingsTab?
+            if let tabIndex = args.firstIndex(of: "--tab"), args.count > tabIndex + 1 {
+                requestedTab = SettingsTab(rawValue: args[tabIndex + 1].lowercased())
+            } else if let eqArg = args.first(where: { $0.hasPrefix("--tab=") }) {
+                let value = String(eqArg.dropFirst("--tab=".count)).lowercased()
+                requestedTab = SettingsTab(rawValue: value)
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 guard let self else { return }
-                SettingsWindow.shared.show(store: self.store)
+                self.popover.performClose(nil)
+                SettingsWindow.shared.show(store: self.store, tab: requestedTab)
                 if connectGeminiChrome {
                     self.store.connectGeminiFromChrome()
                 }
             }
         }
 
-        if ProcessInfo.processInfo.arguments.contains("--show") {
+        if args.contains("--show") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                 self?.showPopover()
             }
@@ -91,6 +123,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "UsageBar")
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit UsageBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
@@ -138,10 +174,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: popover,
             queue: .main
         ) { [weak self] _ in
-            guard let self else { return }
-            let inside = self.buttonScreenFrame()?.contains(NSEvent.mouseLocation) ?? false
-            self.removeDismissMonitors()
-            UsageStore.appendDiagnostic("didClose insideButton=\(inside) STATE shown=0")
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let inside = self.buttonScreenFrame()?.contains(NSEvent.mouseLocation) ?? false
+                self.removeDismissMonitors()
+                UsageStore.appendDiagnostic("didClose insideButton=\(inside) STATE shown=0")
+            }
         }
 
         NotificationCenter.default.addObserver(
@@ -149,7 +187,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: popover,
             queue: .main
         ) { _ in
-            UsageStore.appendDiagnostic("didShow STATE shown=1")
+            MainActor.assumeIsolated {
+                UsageStore.appendDiagnostic("didShow STATE shown=1")
+            }
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.popover.isShown else { return }
+                UsageStore.appendDiagnostic("didResignActive — closing")
+                self.popover.performClose(nil)
+            }
         }
 
         let maxHeight = max(480, ((statusItem?.button?.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 800) - 48)
@@ -161,20 +213,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.popover.performClose(nil)
                     SettingsWindow.shared.show(store: self.store)
                 },
+                openProvidersSettings: { [weak self] in
+                    guard let self else { return }
+                    self.popover.performClose(nil)
+                    SettingsWindow.shared.show(store: self.store, tab: .providers)
+                },
                 closePopover: { [weak self] in
                     self?.popover.performClose(nil)
                 },
                 heightLimit: maxHeight,
                 onPreferredHeight: { [weak self] h in
                     guard let self else { return }
-                    let target = NSSize(width: 384, height: min(max(220, ceil(h)), maxHeight))
-                    if abs(self.popover.contentSize.height - target.height) > 1 {
+                    let target = NSSize(width: 360, height: min(max(180, ceil(h)), maxHeight))
+                    if abs(self.popover.contentSize.width - target.width) > 1 ||
+                       abs(self.popover.contentSize.height - target.height) > 1 {
                         self.popover.contentSize = target
                     }
                 }
             )
         )
-        hosting.sizingOptions = [.preferredContentSize]
+        hosting.sizingOptions = []
+        popover.contentSize = NSSize(width: 360, height: 240)
         popover.contentViewController = hosting
     }
 
@@ -262,11 +321,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuOpenSettings() {
+        popover.performClose(nil)
         SettingsWindow.shared.show(store: store)
     }
 
     private func showPopover() {
         guard let button = statusItem?.button, !popover.isShown else { return }
+        SettingsWindow.shared.close()
         store.refresh(reason: "popover-open")
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         NSApp.activate(ignoringOtherApps: true)
@@ -307,6 +368,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return event
             }
+            if let win = event.window,
+               win.level.rawValue >= NSWindow.Level.popUpMenu.rawValue ||
+               win.className.contains("Menu") ||
+               win.className.contains("Popup") {
+                return event
+            }
             let point = NSEvent.mouseLocation
             if self.popoverFrameContains(point) { return event }
             if self.buttonScreenFrame()?.contains(point) == true {
@@ -343,6 +410,13 @@ MainActor.assumeIsolated {
        ProcessInfo.processInfo.arguments.count > index + 1 {
         let path = ProcessInfo.processInfo.arguments[index + 1]
         let ok = ScreenshotRenderer.render(to: path)
+        exit(ok ? 0 : 1)
+    }
+
+    if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--render-qa"),
+       ProcessInfo.processInfo.arguments.count > index + 1 {
+        let path = ProcessInfo.processInfo.arguments[index + 1]
+        let ok = ScreenshotRenderer.renderQASuite(to: path)
         exit(ok ? 0 : 1)
     }
 

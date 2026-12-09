@@ -3,6 +3,22 @@ import Combine
 import SwiftUI
 import UsageBarCore
 
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case general
+    case providers
+    case advanced
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: return "General"
+        case .providers: return "Providers"
+        case .advanced: return "Advanced"
+        }
+    }
+}
+
 @MainActor
 final class AppSettings: ObservableObject {
     @AppStorage("labelMode") var labelModeRaw: String = LabelMode.icon.rawValue
@@ -50,18 +66,22 @@ final class UsageStore: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var balances: [ProviderKind: BalanceReading] = [:]
     @Published private(set) var burn: BurnEstimate?
-    @Published private(set) var balanceHistory = BalanceHistory.load()
+    @Published private(set) var balanceHistory: BalanceHistory
     @Published private(set) var isConnectingGemini = false
     @Published private(set) var geminiConnectError: String?
     @Published private(set) var geminiConnectStatus: String?
     @Published private(set) var geminiNeedsPrivacyAccess = false
     @Published private(set) var modelPulses: [ProviderKind: ModelPulseReading] = [:]
+    @Published private(set) var configuredKeys: Set<ProviderKeyKind> = []
+    @Published var selectedSettingsTab: SettingsTab = .general
     @Published private(set) var availableUpdate: UpdateRelease?
     @Published private(set) var isCheckingUpdates = false
     @Published private(set) var isInstallingUpdate = false
     @Published private(set) var updateStatusMessage: String?
+    @Published private(set) var updateStatusIsError = false
 
     let settings = AppSettings()
+    private let isSample: Bool
     private var timer: Timer?
     private var cancellables = Set<AnyCancellable>()
     private var lastQuotaFetch: Date?
@@ -69,32 +89,57 @@ final class UsageStore: ObservableObject {
     private var isFetchingPulse = false
     private var lastUpdateCheck: Date?
     private var quotaBackoffUntil: Date?
+    private var lastResetTriggeredFor: Date?
+    private var keyCacheGeneration = 0
+    private var pendingForceRefreshReason: String?
     private var geminiSessionChanged = false
 
-    private init() {
-        let loaded = Pricing.load()
-        pricing = loaded.pricing
-        pricingSource = loaded.source
-        if loaded.source == .bundled {
-            installEditablePricingIfNeeded()
+    private init(loadCaches: Bool = true) {
+        self.isSample = !loadCaches
+        self.balanceHistory = loadCaches ? BalanceHistory.load() : BalanceHistory()
+        if loadCaches {
+            let loaded = Pricing.load()
+            pricing = loaded.pricing
+            pricingSource = loaded.source
+            if loaded.source == .bundled {
+                installEditablePricingIfNeeded()
+            }
+            for kind in ProviderKind.allCases {
+                if let cached = QuotaCache.load(kind) {
+                    snapshot.quotas[kind] = cached
+                }
+            }
+            modelPulses = LoboPulseCache.load()
+        } else {
+            if let data = Pricing.bundledData(), let bundled = try? Pricing.decode(data) {
+                pricing = bundled
+                pricingSource = .bundled
+            }
         }
+
         settings.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
-
-        for kind in ProviderKind.allCases {
-            if let cached = QuotaCache.load(kind) {
-                snapshot.quotas[kind] = cached
-            }
-        }
-        modelPulses = LoboPulseCache.load()
     }
 
     func start() {
+        refreshConfiguredKeys()
         scheduleTimer()
         refresh(reason: "launch")
         if settings.autoCheckUpdates {
             checkForUpdates(manual: false)
+        }
+    }
+
+    private func refreshConfiguredKeys() {
+        let capturedGen = keyCacheGeneration
+        Task.detached(priority: .userInitiated) {
+            let keys = Set(ProviderKeyKind.allCases.filter { ProviderKeys.hasKey($0) })
+            await MainActor.run {
+                if self.keyCacheGeneration == capturedGen {
+                    self.configuredKeys = keys
+                }
+            }
         }
     }
 
@@ -105,6 +150,7 @@ final class UsageStore: ObservableObject {
         }
         isCheckingUpdates = true
         if manual {
+            updateStatusIsError = false
             updateStatusMessage = "Checking GitHub releases…"
         }
         let current = AppUpdater.currentVersion()
@@ -117,11 +163,13 @@ final class UsageStore: ObservableObject {
                     self.isCheckingUpdates = false
                     self.availableUpdate = release
                     if let release {
+                        self.updateStatusIsError = false
                         self.updateStatusMessage = "Update v\(release.version) available (current v\(current))."
                         if !manual && autoInstall && release.zipDownloadURL != nil {
                             self.installAvailableUpdate()
                         }
                     } else if manual {
+                        self.updateStatusIsError = false
                         self.updateStatusMessage = "UsageBar v\(current) is up to date."
                     }
                 }
@@ -129,6 +177,7 @@ final class UsageStore: ObservableObject {
                 await MainActor.run {
                     self.isCheckingUpdates = false
                     if manual {
+                        self.updateStatusIsError = true
                         self.updateStatusMessage = error.localizedDescription
                     }
                 }
@@ -143,11 +192,13 @@ final class UsageStore: ObservableObject {
             return
         }
         isInstallingUpdate = true
+        updateStatusIsError = false
         updateStatusMessage = "Downloading UsageBar v\(release.version)…"
         Task.detached(priority: .userInitiated) {
             do {
                 let installedURL = try await AppUpdater.downloadAndInstall(release: release)
                 await MainActor.run {
+                    self.updateStatusIsError = false
                     self.updateStatusMessage = "Installed v\(release.version). Relaunching…"
                     let config = NSWorkspace.OpenConfiguration()
                     config.createsNewApplicationInstance = true
@@ -161,6 +212,7 @@ final class UsageStore: ObservableObject {
                                 }
                             } else {
                                 self.isInstallingUpdate = false
+                                self.updateStatusIsError = true
                                 self.updateStatusMessage = errorMessage ?? "Could not launch updated UsageBar."
                             }
                         }
@@ -169,6 +221,7 @@ final class UsageStore: ObservableObject {
             } catch {
                 await MainActor.run {
                     self.isInstallingUpdate = false
+                    self.updateStatusIsError = true
                     self.updateStatusMessage = error.localizedDescription
                 }
             }
@@ -189,22 +242,43 @@ final class UsageStore: ObservableObject {
         timer?.tolerance = 15
     }
 
+    func refreshIfResetPassed(now: Date = Date()) {
+        let cutoff = now.addingTimeInterval(-5)
+        let passed = snapshot.quotas.values
+            .filter { $0.isLive }
+            .flatMap(\.windows)
+            .compactMap(\.resetsAt)
+            .filter { $0 <= cutoff && now.timeIntervalSince($0) < 300 }
+        guard let latestReset = passed.max() else { return }
+        guard lastResetTriggeredFor != latestReset, !isScanning else { return }
+        lastResetTriggeredFor = latestReset
+        refresh(reason: "reset-passed")
+    }
+
     func refresh(reason: String) {
-        guard !isScanning else { return }
+        let forceQuota = (reason == "manual" || reason == "key-saved" || reason == "key-removed" || reason == "gemini-chrome-import" || reason == "reset-passed")
+        guard !isScanning else {
+            if forceQuota {
+                pendingForceRefreshReason = reason
+            }
+            return
+        }
         isScanning = true
         let previous = RollupCache.load()
         // The usage endpoints rate limit aggressive polling, so automatic refreshes
         // inside the cooldown reuse the last reading. Manual and credential-change
         // refreshes bypass the 120s cooldown while still respecting 429 backoff.
         let now = Date()
-        let forceQuota = (reason == "manual" || reason == "key-saved" || reason == "key-removed" || reason == "gemini-chrome-import")
         let inBackoff = now < (quotaBackoffUntil ?? .distantPast)
         let cooldown = inBackoff || (!forceQuota && now.timeIntervalSince(lastQuotaFetch ?? .distantPast) < 120)
         let existingQuotas = snapshot.quotas
+        let existingBalances = balances
+        let capturedKeyGen = keyCacheGeneration
         let refreshGemini = geminiSessionChanged || !cooldown
         geminiSessionChanged = false
         refreshPulseIfNeeded(force: forceQuota)
         Task.detached(priority: .utility) {
+            let keys = Set(ProviderKeyKind.allCases.filter { ProviderKeys.hasKey($0) })
             let report = Scanner.scan(previous: previous)
             if report.cache.scannedAt != nil {
                 report.cache.save()
@@ -233,11 +307,18 @@ final class UsageStore: ObservableObject {
             let fetchedBalance = deepseekBalance
 
             await MainActor.run {
+                if self.keyCacheGeneration == capturedKeyGen {
+                    self.configuredKeys = keys
+                }
                 var snapshot = UsageSnapshot()
                 snapshot.activities = report.providers
                 for kind in ProviderKind.allCases {
                     if kind == .gemini && self.geminiSessionChanged {
                         snapshot.quotas[.gemini] = self.snapshot.quotas[.gemini]
+                        continue
+                    }
+                    if kind == .minimax && !self.hasKey(.minimax) {
+                        snapshot.quotas[.minimax] = nil
                         continue
                     }
                     guard let fresh = fetchedQuotas[kind] else {
@@ -273,19 +354,32 @@ final class UsageStore: ObservableObject {
                 }
 
                 var history = BalanceHistory.load()
-                if let deepseekBalance = fetchedBalance {
-                    if deepseekBalance.error == nil {
-                        history.record(deepseekBalance, now: Date())
-                        history.save()
+                if !self.hasKey(.deepseek) {
+                    if let last = history.entries.last {
+                        self.balances[.deepseek] = BalanceReading(
+                            total: last.total, currency: last.currency, granted: 0, toppedUp: 0,
+                            isAvailable: false, fetchedAt: Date(), error: "Add key in Settings"
+                        )
+                    } else {
+                        self.balances[.deepseek] = nil
                     }
-                    self.balances[.deepseek] = deepseekBalance
-                } else if let last = history.entries.last {
-                    self.balances[.deepseek] = BalanceReading(
-                        total: last.total, currency: last.currency, granted: 0, toppedUp: 0,
-                        isAvailable: true, fetchedAt: Date(), error: "Add key in Settings"
-                    )
+                } else if !cooldown {
+                    if let deepseekBalance = fetchedBalance {
+                        if deepseekBalance.error == nil {
+                            history.record(deepseekBalance, now: Date())
+                            history.save()
+                        }
+                        self.balances[.deepseek] = deepseekBalance
+                    } else if let last = history.entries.last {
+                        self.balances[.deepseek] = BalanceReading(
+                            total: last.total, currency: last.currency, granted: 0, toppedUp: 0,
+                            isAvailable: false, fetchedAt: Date(), error: "Add key in Settings"
+                        )
+                    } else {
+                        self.balances[.deepseek] = nil
+                    }
                 } else {
-                    self.balances[.deepseek] = nil
+                    self.balances[.deepseek] = existingBalances[.deepseek]
                 }
                 self.balanceHistory = history
                 self.burn = history.burn()
@@ -295,7 +389,13 @@ final class UsageStore: ObservableObject {
                 self.lastError = report.error
                 self.isScanning = false
                 NSLog("UsageBar: refreshed (\(reason)) in \(String(format: "%.2f", report.duration))s")
-                if self.geminiSessionChanged { self.refresh(reason: "gemini-session-changed") }
+                if self.geminiSessionChanged {
+                    self.pendingForceRefreshReason = nil
+                    self.refresh(reason: "gemini-session-changed")
+                } else if let pending = self.pendingForceRefreshReason {
+                    self.pendingForceRefreshReason = nil
+                    self.refresh(reason: pending)
+                }
             }
         }
     }
@@ -358,6 +458,8 @@ final class UsageStore: ObservableObject {
     func saveKey(_ key: String, for kind: ProviderKeyKind) -> Bool {
         let ok = ProviderKeys.save(key, for: kind)
         if ok {
+            keyCacheGeneration &+= 1
+            configuredKeys.insert(kind)
             if kind == .gemini { clearGeminiQuota() }
             refresh(reason: "key-saved")
         }
@@ -366,10 +468,13 @@ final class UsageStore: ObservableObject {
 
     func removeKey(_ kind: ProviderKeyKind) {
         guard ProviderKeys.delete(kind) else { return }
+        keyCacheGeneration &+= 1
+        configuredKeys.remove(kind)
         switch kind {
         case .gemini:
             clearGeminiQuota()
         case .minimax:
+            QuotaCache.remove(.minimax)
             snapshot.quotas[.minimax] = nil
         case .deepseek:
             balances[.deepseek] = nil
@@ -377,9 +482,9 @@ final class UsageStore: ObservableObject {
         refresh(reason: "key-removed")
     }
 
-    func hasKey(_ kind: ProviderKeyKind) -> Bool { ProviderKeys.hasKey(kind) }
+    func hasKey(_ kind: ProviderKeyKind) -> Bool { configuredKeys.contains(kind) }
 
-    var hasGeminiOAuth: Bool { GeminiOAuthAuth.hasCredentials() }
+    var hasGeminiOAuth: Bool { isSample ? false : GeminiOAuthAuth.hasCredentials() }
 
     nonisolated private static let diagnosticLock = NSLock()
     nonisolated private static let maxDiagnosticBytes: UInt64 = 256 * 1024
@@ -435,6 +540,8 @@ final class UsageStore: ObservableObject {
                     return
                 }
                 QuotaCache.save(imported.quota)
+                self.keyCacheGeneration &+= 1
+                self.configuredKeys.insert(.gemini)
                 self.snapshot.quotas[.gemini] = imported.quota
                 self.lastUpdatedAt = Date()
                 self.geminiSessionChanged = true
@@ -461,7 +568,7 @@ final class UsageStore: ObservableObject {
     }
 
     var tightestLeft: Double? {
-        [snapshot.quotas[.claude], snapshot.quotas[.codex], snapshot.quotas[.gemini]]
+        [snapshot.quotas[.claude], snapshot.quotas[.codex], snapshot.quotas[.gemini], snapshot.quotas[.minimax]]
             .compactMap { $0?.tightest?.leftPercent }
             .min()
     }
@@ -487,6 +594,7 @@ final class UsageStore: ObservableObject {
 
     func resetPricingToBundled() {
         guard let data = Pricing.bundledData() else { return }
+        try? FileManager.default.createDirectory(at: Paths.supportDirectory, withIntermediateDirectories: true)
         try? data.write(to: Paths.userPricingFile, options: .atomic)
         reloadPricing()
     }
@@ -504,9 +612,10 @@ final class UsageStore: ObservableObject {
 
 extension UsageStore {
     /// A store filled with plausible sample numbers, used only to render the
-    /// README screenshot. It never scans or calls an API.
+    /// README screenshot and QA suite. It never scans, calls an API, or touches
+    /// UserDefaults or disk caches.
     static func sample() -> UsageStore {
-        let store = UsageStore.shared
+        let store = UsageStore(loadCaches: false)
         var snapshot = UsageSnapshot()
         let today = DayStamp.string(for: Date())
         snapshot.activities[.claude] = ProviderActivity(
@@ -579,6 +688,7 @@ extension UsageStore {
             isAvailable: true, fetchedAt: now
         )
         store.burn = BurnEstimate(perDay: 1.20, daysLeft: 35, windowDays: 6)
+        store.configuredKeys = [.gemini, .minimax, .deepseek]
         store.modelPulses = [
             .claude: ModelPulseReading(
                 provider: .claude,
@@ -607,6 +717,22 @@ extension UsageStore {
                 summary: "Normal complaint volume over the past hour."
             )
         ]
+        return store
+    }
+
+    /// An empty store with no connected providers or local activity, used for
+    /// empty-state QA rendering without touching UserDefaults or disk caches.
+    static func sampleEmpty() -> UsageStore {
+        let store = UsageStore(loadCaches: false)
+        let now = Date()
+        var snapshot = UsageSnapshot()
+        snapshot.scannedAt = now
+        store.snapshot = snapshot
+        store.lastUpdatedAt = now
+        store.balances = [:]
+        store.modelPulses = [:]
+        store.burn = nil
+        store.configuredKeys = []
         return store
     }
 }
