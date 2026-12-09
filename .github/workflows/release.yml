@@ -20,6 +20,9 @@ jobs:
       - name: Build and zip UsageBar.app
         run: ./build.sh --zip
 
+      - name: Smoke test packaged app bundle
+        run: dist/UsageBar.app/Contents/MacOS/UsageBar --render-screenshot /tmp/usagebar-release-smoke.png
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -94,12 +94,9 @@ public struct Pricing: Codable, Sendable {
     }
 
     public static func bundledData() -> Data? {
-        #if SWIFT_PACKAGE
-        if let url = Bundle.module.url(forResource: "pricing", withExtension: "json"),
-           let data = try? Data(contentsOf: url) {
-            return data
-        }
-        #endif
+        // Check Bundle.main paths first so the packaged UsageBar.app never triggers
+        // SwiftPM's `Bundle.module` accessor (which fatalErrors when the resource
+        // bundle lives in Contents/Resources instead of the .app root).
         let candidates = [
             Bundle.main.url(forResource: "pricing", withExtension: "json"),
             Bundle.main.resourceURL?.appendingPathComponent("pricing.json"),
@@ -109,6 +106,12 @@ public struct Pricing: Codable, Sendable {
         for url in candidates {
             if let url, let data = try? Data(contentsOf: url) { return data }
         }
+        #if SWIFT_PACKAGE
+        if let url = Bundle.module.url(forResource: "pricing", withExtension: "json"),
+           let data = try? Data(contentsOf: url) {
+            return data
+        }
+        #endif
         return nil
     }
 
