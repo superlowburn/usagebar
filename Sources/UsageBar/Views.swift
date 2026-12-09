@@ -378,9 +378,10 @@ struct QuotaCardView: View {
             Text(kind.displayName)
                 .font(.system(size: 12.5, weight: .semibold))
 
-            if let plan = quota?.planName {
+            if let plan = PlanQuota.sanitizedBadgeName(quota?.planName) {
                 Text(plan.uppercased())
                     .font(.system(size: 8.5, weight: .bold))
+                    .lineLimit(1)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)
                     .background(Capsule().fill(ProviderTheme.color(for: kind).opacity(0.16)))

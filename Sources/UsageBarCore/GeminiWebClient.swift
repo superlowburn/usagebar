@@ -271,8 +271,8 @@ public enum GeminiWebClient {
             return unavailable("Antigravity quota response changed")
         }
 
-        // response: [buckets, bucketGroups, planName, ...]
-        let planName = response.count > 2 ? (response[2] as? String).flatMap { $0.isEmpty ? nil : $0 } : nil
+        // response: [buckets, bucketGroups, description, modelAvailabilities, bankedResets]
+        // Note: response[2] is QuotaSummary.description (long explanatory prose), not a plan tier name.
         var allBuckets: [(group: String?, raw: [Any])] = []
 
         if response.count > 1, let groups = response[1] as? [[Any]] {
@@ -348,7 +348,7 @@ public enum GeminiWebClient {
         guard !windows.isEmpty else {
             return unavailable("Antigravity reported no Gemini quota windows")
         }
-        return PlanQuota(provider: .gemini, planName: planName, windows: windows, source: .live)
+        return PlanQuota(provider: .gemini, planName: nil, windows: windows, source: .live)
     }
 
     private static func doubleValue(_ any: Any) -> Double? {

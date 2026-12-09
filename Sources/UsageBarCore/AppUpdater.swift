@@ -108,10 +108,40 @@ public enum AppUpdater {
         return isNewer(release.version, than: currentVersion) ? release : nil
     }
 
-    /// Downloads the release .zip, extracts UsageBar.app, replaces `installDirectory/UsageBar.app`, and returns the installed app URL.
+    /// Resolves which `.app` bundle an update should replace.
+    /// Prefers updating the currently running `.app` bundle in place (so `/Applications/UsageBar.app`
+    /// or a custom folder stays in one place instead of spawning a second copy in `~/Applications`),
+    /// falling back to `/Applications/UsageBar.app` (if writable) or `~/Applications/UsageBar.app`
+    /// when running unbundled, translocated, or from a read-only volume.
+    public static func resolveInstallTarget(
+        currentBundleURL: URL = Bundle.main.bundleURL,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        isWritableDirectory: (URL) -> Bool = { FileManager.default.isWritableFile(atPath: $0.path) }
+    ) -> URL {
+        let standardized = currentBundleURL.standardizedFileURL
+        let path = standardized.path
+        if standardized.pathExtension.lowercased() == "app",
+           !path.hasPrefix("/Volumes/"),
+           !path.contains("/AppTranslocation/") {
+            let parent = standardized.deletingLastPathComponent()
+            if isWritableDirectory(parent) {
+                return standardized
+            }
+        }
+
+        let systemApps = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        if isWritableDirectory(systemApps) {
+            return systemApps.appendingPathComponent("UsageBar.app", isDirectory: true)
+        }
+        return homeDirectory
+            .appendingPathComponent("Applications", isDirectory: true)
+            .appendingPathComponent("UsageBar.app", isDirectory: true)
+    }
+
+    /// Downloads the release .zip, extracts UsageBar.app, replaces `targetAppURL` (defaulting to the running `.app` in place), and returns the installed app URL.
     public static func downloadAndInstall(
         release: UpdateRelease,
-        installDirectory: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)
+        targetAppURL: URL? = nil
     ) async throws -> URL {
         guard let zipURL = release.zipDownloadURL else { throw AppUpdaterError.noBinaryArchive }
 
@@ -145,9 +175,12 @@ public enum AppUpdater {
             throw AppUpdaterError.missingAppBundle
         }
 
-        try fm.createDirectory(at: installDirectory, withIntermediateDirectories: true)
-        let destination = installDirectory.appendingPathComponent("UsageBar.app", isDirectory: true)
-        let backup = installDirectory.appendingPathComponent("UsageBar.app.prev", isDirectory: true)
+        let destination = (targetAppURL ?? resolveInstallTarget()).standardizedFileURL
+        let installDirectory = destination.deletingLastPathComponent()
+        if !fm.fileExists(atPath: installDirectory.path) {
+            try fm.createDirectory(at: installDirectory, withIntermediateDirectories: true)
+        }
+        let backup = installDirectory.appendingPathComponent("\(destination.lastPathComponent).prev", isDirectory: true)
 
         do {
             try? fm.removeItem(at: backup)

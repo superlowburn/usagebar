@@ -41,11 +41,23 @@ public struct PlanQuota: Codable, Sendable {
 
     public init(provider: ProviderKind, planName: String?, windows: [QuotaWindow], fetchedAt: Date = Date(), source: QuotaSource, error: String? = nil) {
         self.provider = provider
-        self.planName = planName
+        self.planName = Self.sanitizedBadgeName(planName)
         self.windows = windows
         self.fetchedAt = fetchedAt
         self.source = source
         self.error = error
+    }
+
+    /// Keeps short tier badges (e.g. "MAX", "PRO") while dropping explanatory prose
+    /// from endpoints or older cached readings.
+    public static func sanitizedBadgeName(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed.count <= 24,
+              !trimmed.contains(where: \.isNewline) else {
+            return nil
+        }
+        return trimmed
     }
 
     /// The window with the least headroom left, which is what the question
@@ -73,8 +85,12 @@ public enum QuotaCache {
     private static func key(_ kind: ProviderKind) -> String { "quotaCache.\(kind.rawValue)" }
 
     public static func load(_ kind: ProviderKind) -> PlanQuota? {
-        guard let data = UserDefaults.standard.data(forKey: key(kind)) else { return nil }
-        return try? JSONDecoder().decode(PlanQuota.self, from: data)
+        guard let data = UserDefaults.standard.data(forKey: key(kind)),
+              var decoded = try? JSONDecoder().decode(PlanQuota.self, from: data) else {
+            return nil
+        }
+        decoded.planName = PlanQuota.sanitizedBadgeName(decoded.planName)
+        return decoded
     }
 
     public static func save(_ quota: PlanQuota) {
