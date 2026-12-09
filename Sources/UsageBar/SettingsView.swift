@@ -6,11 +6,63 @@ struct SettingsView: View {
     @State private var launchAtLogin: Bool = LoginItem.isEnabled
     @State private var loginError: String?
     @State private var savedNote: String?
+    @State private var geminiManualInput: String = ""
+    @State private var geminiManualError: String?
 
     var body: some View {
+        VStack(spacing: 0) {
+            headerStrip
+            Divider()
+            tabBody
+        }
+        .frame(minWidth: 460, idealWidth: 490, minHeight: 400, idealHeight: idealHeightForTab)
+        .onAppear { launchAtLogin = LoginItem.isEnabled }
+    }
+
+    private var headerStrip: some View {
+        HStack {
+            Spacer(minLength: 0)
+            Picker("", selection: $store.selectedSettingsTab) {
+                ForEach(SettingsTab.allCases) { tab in
+                    Text(tab.title).tag(tab)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(width: 280)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    @ViewBuilder
+    private var tabBody: some View {
+        switch store.selectedSettingsTab {
+        case .general:
+            generalTab
+        case .providers:
+            providersTab
+        case .advanced:
+            advancedTab
+        }
+    }
+
+    private var idealHeightForTab: CGFloat {
+        switch store.selectedSettingsTab {
+        case .general: return 515
+        case .providers: return 495
+        case .advanced: return 590
+        }
+    }
+
+    // MARK: - General
+
+    private var generalTab: some View {
         Form {
-            Section("Menu bar") {
-                Picker("Show", selection: Binding(
+            Section {
+                Picker("Display", selection: Binding(
                     get: { store.settings.labelMode },
                     set: { store.settings.labelMode = $0 }
                 )) {
@@ -18,14 +70,17 @@ struct SettingsView: View {
                         Text(mode.title).tag(mode)
                     }
                 }
-                .pickerStyle(.segmented)
-                Text("Choose a text mode to show quota left for Claude, Codex and Gemini, today’s tokens, or today’s estimated cost.")
+                .pickerStyle(.menu)
+            } header: {
+                Text("Menu Bar")
+            } footer: {
+                Text("Show icon only, tightest quota left, or today's usage in the menu bar.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Section("Refresh") {
-                Picker("Refresh quota and logs every", selection: Binding(
+            Section("Behavior") {
+                Picker("Refresh interval", selection: Binding(
                     get: { store.settings.refreshMinutes },
                     set: {
                         store.settings.refreshMinutes = $0
@@ -38,146 +93,352 @@ struct SettingsView: View {
                     Text("30 minutes").tag(30)
                     Text("60 minutes").tag(60)
                 }
-                Text("The popover also refreshes when you open it. Reset countdowns tick locally between refreshes.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Toggle("Launch UsageBar at login", isOn: Binding(
-                    get: { launchAtLogin },
-                    set: { newValue in
-                        launchAtLogin = newValue
-                        loginError = LoginItem.setEnabled(newValue)
+                .pickerStyle(.menu)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Launch UsageBar at login", isOn: Binding(
+                        get: { launchAtLogin },
+                        set: { newValue in
+                            launchAtLogin = newValue
+                            loginError = LoginItem.setEnabled(newValue)
+                        }
+                    ))
+                    if let loginError {
+                        Text(loginError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                ))
-                if let loginError {
-                    Text(loginError).font(.caption).foregroundStyle(.red)
                 }
             }
 
             Section("Updates") {
-                LabeledContent("Installed version", value: "v\(AppUpdater.currentVersion())")
-                Toggle("Automatically check for updates", isOn: Binding(
+                LabeledContent("Current version", value: "v\(AppUpdater.currentVersion())")
+                Toggle("Check automatically", isOn: Binding(
                     get: { store.settings.autoCheckUpdates },
                     set: { store.settings.autoCheckUpdates = $0 }
                 ))
-                Toggle("Auto-install updates when available", isOn: Binding(
+                Toggle("Install automatically", isOn: Binding(
                     get: { store.settings.autoInstallUpdates },
                     set: { store.settings.autoInstallUpdates = $0 }
                 ))
                 .disabled(!store.settings.autoCheckUpdates)
-                HStack(spacing: 8) {
-                    Button("Check for Updates") {
-                        store.checkForUpdates(manual: true)
-                    }
-                    .disabled(store.isCheckingUpdates || store.isInstallingUpdate)
-                    if let release = store.availableUpdate {
-                        Button(release.zipDownloadURL != nil ? "Install v\(release.version)" : "Open Release v\(release.version)") {
-                            store.installAvailableUpdate()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(store.isInstallingUpdate)
-                    }
-                    if store.isCheckingUpdates || store.isInstallingUpdate {
-                        ProgressView().controlSize(.small)
-                    }
-                }
-                if let msg = store.updateStatusMessage {
-                    Text(msg)
-                        .font(.caption)
-                        .foregroundStyle(store.availableUpdate != nil ? Color.green : Color.secondary)
-                }
-            }
 
-            Section("Gemini") {
-                HStack(spacing: 8) {
-                    if store.hasKey(.gemini) {
-                        Button("Reconnect from Chrome") {
-                            store.connectGeminiFromChrome()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Button("Check for Updates") {
+                            store.checkForUpdates(manual: true)
                         }
-                        .disabled(store.isConnectingGemini)
-                    } else {
-                        Button("Connect from Chrome") {
-                            store.connectGeminiFromChrome()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(store.isConnectingGemini)
-                    }
-                    if store.isConnectingGemini {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                    Spacer()
-                    Link("Open Gemini Limits", destination: GeminiWebClient.usagePage)
-                }
-                if let status = store.geminiConnectStatus {
-                    Text(status)
-                        .font(.caption)
-                        .foregroundStyle(store.isConnectingGemini ? Color.secondary : Color.green)
-                }
-                if let error = store.geminiConnectError {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(error).font(.caption).foregroundStyle(.red)
-                        if store.geminiNeedsPrivacyAccess {
-                            Button("Open Privacy & Security Settings") {
-                                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-                                    NSWorkspace.shared.open(url)
-                                }
+                        .disabled(store.isCheckingUpdates || store.isInstallingUpdate)
+
+                        if let release = store.availableUpdate {
+                            Button(release.zipDownloadURL != nil ? "Install v\(release.version)" : "Open Release v\(release.version)") {
+                                store.installAvailableUpdate()
                             }
-                            .controlSize(.small)
+                            .buttonStyle(.borderedProminent)
+                            .disabled(store.isInstallingUpdate)
                         }
-                    }
-                }
-                DisclosureGroup("Manual / Advanced setup") {
-                    KeyField(kind: .gemini, store: store, savedNote: $savedNote)
-                    LabeledContent("Enterprise CLI") {
-                        if isGeminiEnterpriseConnected {
-                            Text("Connected (~/.gemini/oauth_creds.json)")
-                                .font(.caption)
-                                .foregroundStyle(Color.green)
-                        } else if store.hasGeminiOAuth {
-                            Text("Detected (~/.gemini/oauth_creds.json)")
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary)
-                        } else {
-                            Text("Not detected")
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary)
+
+                        if store.isCheckingUpdates || store.isInstallingUpdate {
+                            ProgressView()
+                                .controlSize(.small)
                         }
+                        Spacer(minLength: 0)
                     }
-                }
-            }
 
-            Section("Optional API Keys") {
-                KeyField(kind: .minimax, store: store, savedNote: $savedNote)
-                KeyField(kind: .deepseek, store: store, savedNote: $savedNote)
-                if let savedNote {
-                    Text(savedNote).font(.caption).foregroundStyle(.secondary)
-                }
-                Text("Stored safely in your Mac's Keychain — never saved to plain text files.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("About") {
-                LabeledContent("Version", value: "v\(AppUpdater.currentVersion())")
-                LabeledContent("Last scan", value: Format.relative(store.snapshot.scannedAt))
-                DisclosureGroup("Diagnostics & Pricing") {
-                    LabeledContent("Claude", value: claudeStatus)
-                    LabeledContent("Codex", value: codexStatus)
-                    LabeledContent("Gemini", value: geminiStatus)
-                    LabeledContent("MiniMax", value: minimaxStatus)
-                    LabeledContent("DeepSeek", value: deepseekStatus)
-                    LabeledContent("Scan time", value: String(format: "%.2fs (%d files)", store.snapshot.duration, store.snapshot.fileCount))
-                    HStack {
-                        Button("Open pricing.json") { store.openPricingFile() }
-                        Button("Reveal in Finder") { store.revealPricingFile() }
-                        Button("Reset prices") { store.resetPricingToBundled() }
+                    if let msg = store.updateStatusMessage {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundStyle(updateStatusColor)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
         }
         .formStyle(.grouped)
-        .frame(minWidth: 480, idealWidth: 520, minHeight: 500, idealHeight: 640)
-        .onAppear { launchAtLogin = LoginItem.isEnabled }
+    }
+
+    private var updateStatusColor: Color {
+        if store.updateStatusIsError { return .red }
+        if store.availableUpdate != nil { return .green }
+        return .secondary
+    }
+
+    // MARK: - Providers
+
+    private var providersTab: some View {
+        Form {
+            Section {
+                cliProviderRow(
+                    kind: .claude,
+                    description: "Automatically uses your active Claude Code sign-in.",
+                    status: claudePill
+                )
+                cliProviderRow(
+                    kind: .codex,
+                    description: "Automatically uses your active Codex CLI sign-in.",
+                    status: codexPill
+                )
+                geminiRow
+                KeyField(kind: .minimax, store: store, savedNote: $savedNote)
+                KeyField(kind: .deepseek, store: store, savedNote: $savedNote)
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let savedNote {
+                        Text(savedNote)
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    }
+                    Text("Keys and session cookies stay locally in your Mac's Keychain.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func cliProviderRow(
+        kind: ProviderKind,
+        description: String,
+        status: (text: String, tone: StatusPill.Tone)
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ProviderHeaderRow(kind: kind, statusText: status.text, statusTone: status.tone)
+            Text(description)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var geminiRow: some View {
+        let pill = geminiPill
+        let isConnectedOrSaved = store.hasKey(.gemini) || store.snapshot.quotas[.gemini]?.hasWindows == true || isGeminiExpired
+        let actionTitle = isConnectedOrSaved ? "Reconnect" : "Connect from Chrome"
+
+        return VStack(alignment: .leading, spacing: 8) {
+            ProviderHeaderRow(kind: .gemini, statusText: pill.text, statusTone: pill.tone)
+
+            HStack(spacing: 8) {
+                if pill.tone == .connected {
+                    Button(actionTitle) {
+                        store.connectGeminiFromChrome()
+                    }
+                    .disabled(store.isConnectingGemini)
+                } else {
+                    Button(actionTitle) {
+                        store.connectGeminiFromChrome()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(store.isConnectingGemini)
+                }
+
+                if store.isConnectingGemini {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+
+                Spacer(minLength: 8)
+
+                Link("Open Limits Page", destination: GeminiWebClient.usagePage)
+                    .font(.callout)
+            }
+
+            if let status = store.geminiConnectStatus {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(store.isConnectingGemini ? Color.secondary : Color.green)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let error = store.geminiConnectError {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if store.geminiNeedsPrivacyAccess {
+                        Button("Open Privacy Settings") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            DisclosureGroup("Manual setup") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Copy any request from antigravity.google.com/remote as cURL in Chrome DevTools, then click Use Copied Request.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    SecureField("", text: $geminiManualInput, prompt: Text("Paste cURL or Cookie header"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            if !geminiManualInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                saveGeminiManual(geminiManualInput)
+                            }
+                        }
+
+                    HStack(spacing: 8) {
+                        Button("Use Copied Request") {
+                            let copied = NSPasteboard.general.string(forType: .string) ?? ""
+                            guard let cookies = GeminiWebClient.sessionCookies(from: copied) else {
+                                geminiManualError = "Copy a GetUserQuotaSummary or ListAvailableModels request as cURL first."
+                                return
+                            }
+                            saveGeminiManual(cookies)
+                        }
+                        Spacer(minLength: 8)
+                        Button("Save") {
+                            saveGeminiManual(geminiManualInput)
+                        }
+                        .disabled(geminiManualInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Remove") {
+                            store.removeKey(.gemini)
+                            geminiManualInput = ""
+                            geminiManualError = store.hasKey(.gemini) ? "Could not remove from Keychain" : nil
+                            if geminiManualError == nil {
+                                savedNote = "\(ProviderKeyKind.gemini.title) removed"
+                            }
+                        }
+                        .disabled(!store.hasKey(.gemini))
+                    }
+
+                    if let geminiManualError {
+                        Text(geminiManualError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if isGeminiEnterpriseConnected {
+                        LabeledContent("Enterprise CLI") {
+                            Text("Connected")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        }
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .font(.callout)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func saveGeminiManual(_ credential: String) {
+        guard store.saveKey(credential, for: .gemini) else {
+            geminiManualError = GeminiWebClient.sessionCookies(from: credential) == nil
+                ? "Paste a Gemini Cookie header containing __Secure-1PSID."
+                : "Could not save to Keychain"
+            return
+        }
+        geminiManualInput = ""
+        geminiManualError = nil
+        savedNote = "\(ProviderKeyKind.gemini.title) stored in Keychain"
+    }
+
+    // MARK: - Advanced
+
+    private var advancedTab: some View {
+        Form {
+            Section("Provider Diagnostics") {
+                diagnosticRow("Claude", value: claudeDiagnostic)
+                diagnosticRow("Codex", value: codexDiagnostic)
+                diagnosticRow("Gemini", value: geminiDiagnostic)
+                diagnosticRow("MiniMax", value: minimaxDiagnostic)
+                diagnosticRow("DeepSeek", value: deepseekDiagnostic)
+                LabeledContent("Last refresh", value: Format.relative(store.lastUpdatedAt ?? store.snapshot.scannedAt))
+                LabeledContent("Log scan", value: String(format: "%.2fs · %d files", store.snapshot.duration, store.snapshot.fileCount))
+            }
+
+            Section("Cost Estimates") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Customize per-model token rates used for local cost estimates.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button("Open pricing.json") { store.openPricingFile() }
+                        Button("Reveal in Finder") { store.revealPricingFile() }
+                        Spacer(minLength: 8)
+                        Button("Reset Defaults") { store.resetPricingToBundled() }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+            Section("About") {
+                HStack(spacing: 10) {
+                    Text("UsageBar v\(AppUpdater.currentVersion())")
+                        .font(.callout.weight(.medium))
+                    Spacer(minLength: 0)
+                    Link("GitHub Repository", destination: URL(string: "https://github.com/superlowburn/usagebar")!)
+                    Text("·")
+                        .foregroundStyle(.tertiary)
+                    Link("IsItLobotomized", destination: LoboPulseClient.siteURL)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func diagnosticRow(_ title: String, value: String) -> some View {
+        LabeledContent(title) {
+            Text(value)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(2)
+        }
+    }
+
+    // MARK: - Status Helpers
+
+    private var claudePill: (text: String, tone: StatusPill.Tone) {
+        if let quota = store.snapshot.quotas[.claude] {
+            if quota.hasWindows {
+                let badge = PlanQuota.sanitizedBadgeName(quota.planName).map { " (\($0.uppercased()))" } ?? ""
+                return ("Connected\(badge)", .connected)
+            }
+            if quota.error?.localizedCaseInsensitiveContains("re-connect") == true {
+                return ("Expired", .warning)
+            }
+        }
+        return ("Not detected", .neutral)
+    }
+
+    private var codexPill: (text: String, tone: StatusPill.Tone) {
+        if let quota = store.snapshot.quotas[.codex] {
+            if quota.hasWindows {
+                let badge = PlanQuota.sanitizedBadgeName(quota.planName).map { " (\($0.uppercased()))" } ?? ""
+                return ("Connected\(badge)", .connected)
+            }
+            if quota.error?.localizedCaseInsensitiveContains("expired") == true {
+                return ("Expired", .warning)
+            }
+        }
+        return ("Not detected", .neutral)
+    }
+
+    private var isGeminiExpired: Bool {
+        store.snapshot.quotas[.gemini]?.error?.localizedCaseInsensitiveContains("expired") == true
+    }
+
+    private var geminiPill: (text: String, tone: StatusPill.Tone) {
+        if isGeminiExpired {
+            return ("Expired", .warning)
+        }
+        if store.snapshot.quotas[.gemini]?.hasWindows == true || isGeminiEnterpriseConnected || store.hasKey(.gemini) {
+            return ("Connected", .connected)
+        }
+        return ("Not connected", .neutral)
     }
 
     private var isGeminiEnterpriseConnected: Bool {
@@ -187,34 +448,152 @@ struct SettingsView: View {
             && error?.localizedCaseInsensitiveContains("enterprise") != true
     }
 
-    private var claudeStatus: String {
-        guard let quota = store.snapshot.quotas[.claude] else { return "checking…" }
-        if quota.windows.isEmpty { return quota.error ?? "no windows" }
-        return "\(quota.isLive ? "live" : quota.source.label)\(quota.planName.map { " (\($0))" } ?? "") · \(Format.relative(quota.fetchedAt))"
+    private var claudeDiagnostic: String {
+        guard let quota = store.snapshot.quotas[.claude] else {
+            return store.isScanning ? "Checking…" : "Not detected"
+        }
+        if quota.windows.isEmpty { return quota.error ?? "No windows" }
+        return "\(quota.isLive ? "Live" : quota.source.label.capitalized)\(quota.planName.map { " (\($0))" } ?? "") · \(Format.relative(quota.fetchedAt))"
     }
 
-    private var codexStatus: String {
-        guard let quota = store.snapshot.quotas[.codex] else { return "checking…" }
-        if quota.windows.isEmpty { return quota.error ?? "no windows" }
-        return "\(quota.source.label)\(quota.planName.map { " (\($0))" } ?? "") · \(Format.relative(quota.fetchedAt))"
+    private var codexDiagnostic: String {
+        guard let quota = store.snapshot.quotas[.codex] else {
+            return store.isScanning ? "Checking…" : "Not detected"
+        }
+        if quota.windows.isEmpty { return quota.error ?? "No windows" }
+        return "\(quota.isLive ? "Live" : quota.source.label.capitalized)\(quota.planName.map { " (\($0))" } ?? "") · \(Format.relative(quota.fetchedAt))"
     }
 
-    private var geminiStatus: String {
-        guard let quota = store.snapshot.quotas[.gemini] else { return "not connected" }
-        if quota.windows.isEmpty { return quota.error ?? "not connected" }
-        return "live\(quota.planName.map { " (\($0))" } ?? "") · \(Format.relative(quota.fetchedAt))"
+    private var geminiDiagnostic: String {
+        guard let quota = store.snapshot.quotas[.gemini] else {
+            return (store.hasKey(.gemini) || isGeminiEnterpriseConnected)
+                ? (store.isScanning ? "Checking…" : "No reading")
+                : "Not connected"
+        }
+        if quota.windows.isEmpty { return quota.error ?? "Not connected" }
+        return "Live\(quota.planName.map { " (\($0))" } ?? "") · \(Format.relative(quota.fetchedAt))"
     }
 
-    private var minimaxStatus: String {
-        guard let quota = store.snapshot.quotas[.minimax] else { return "checking…" }
-        if quota.windows.isEmpty { return quota.error ?? "no windows" }
-        return "live · \(Format.relative(quota.fetchedAt))"
+    private var minimaxDiagnostic: String {
+        guard let quota = store.snapshot.quotas[.minimax] else {
+            return store.hasKey(.minimax)
+                ? (store.isScanning ? "Checking…" : "No reading")
+                : "Not connected"
+        }
+        if quota.windows.isEmpty { return quota.error ?? "No windows" }
+        return "\(quota.isLive ? "Live" : quota.source.label.capitalized) · \(Format.relative(quota.fetchedAt))"
     }
 
-    private var deepseekStatus: String {
-        guard let balance = store.balances[.deepseek] else { return "Add key in Settings" }
+    private var deepseekDiagnostic: String {
+        guard let balance = store.balances[.deepseek] else {
+            return store.hasKey(.deepseek)
+                ? (store.isScanning ? "Checking…" : "No reading")
+                : "Not connected"
+        }
         if let error = balance.error { return error }
-        return "live · \(Format.relative(balance.fetchedAt))"
+        return "Live · \(Format.relative(balance.fetchedAt))"
+    }
+}
+
+private struct ProviderBadge: View {
+    let kind: ProviderKind
+
+    private var color: Color {
+        switch kind {
+        case .claude: return Color(red: 0.85, green: 0.45, blue: 0.25)
+        case .codex: return Color(red: 0.10, green: 0.65, blue: 0.50)
+        case .gemini: return Color(red: 0.26, green: 0.57, blue: 0.95)
+        case .minimax: return Color(red: 0.60, green: 0.35, blue: 0.90)
+        case .deepseek: return Color(red: 0.25, green: 0.45, blue: 0.95)
+        }
+    }
+
+    private var initial: String {
+        switch kind {
+        case .claude: return "C"
+        case .codex: return "X"
+        case .gemini: return "G"
+        case .minimax: return "M"
+        case .deepseek: return "D"
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            Circle().fill(color.opacity(0.18))
+            Text(initial)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(color)
+        }
+        .frame(width: 18, height: 18)
+    }
+}
+
+private struct StatusPill: View {
+    enum Tone {
+        case connected
+        case warning
+        case neutral
+    }
+
+    let text: String
+    let tone: Tone
+
+    private var foreground: Color {
+        switch tone {
+        case .connected: return .green
+        case .warning: return .orange
+        case .neutral: return .secondary
+        }
+    }
+
+    private var background: Color {
+        switch tone {
+        case .connected: return Color.green.opacity(0.14)
+        case .warning: return Color.orange.opacity(0.14)
+        case .neutral: return Color.primary.opacity(0.07)
+        }
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(foreground)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(background))
+    }
+}
+
+private struct ProviderHeaderRow: View {
+    let kind: ProviderKind
+    let subtitle: String?
+    let statusText: String
+    let statusTone: StatusPill.Tone
+
+    init(kind: ProviderKind, subtitle: String? = nil, statusText: String, statusTone: StatusPill.Tone) {
+        self.kind = kind
+        self.subtitle = subtitle
+        self.statusText = statusText
+        self.statusTone = statusTone
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProviderBadge(kind: kind)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(kind.displayName)
+                    .font(.body.weight(.medium))
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            StatusPill(text: statusText, tone: statusTone)
+        }
     }
 }
 
@@ -224,58 +603,85 @@ struct KeyField: View {
     @Binding var savedNote: String?
 
     @State private var value: String = ""
-    @State private var configured: Bool = false
     @State private var failure: String?
 
+    private var providerKind: ProviderKind {
+        switch kind {
+        case .gemini: return .gemini
+        case .minimax: return .minimax
+        case .deepseek: return .deepseek
+        }
+    }
+
+    private var subtitle: String {
+        switch kind {
+        case .gemini: return "Browser session"
+        case .minimax: return "M Plan API key"
+        case .deepseek: return "API key"
+        }
+    }
+
+    private var promptText: String {
+        switch kind {
+        case .gemini: return "Paste cURL or Cookie header"
+        case .minimax: return "Paste MiniMax M Plan key"
+        case .deepseek: return "Paste DeepSeek API key"
+        }
+    }
+
+    private var isConnected: Bool {
+        if store.hasKey(kind) { return true }
+        switch kind {
+        case .gemini:
+            return store.snapshot.quotas[.gemini]?.hasWindows == true
+        case .minimax:
+            return store.snapshot.quotas[.minimax]?.hasWindows == true
+        case .deepseek:
+            return store.balances[.deepseek] != nil && store.balances[.deepseek]?.error == nil
+        }
+    }
+
+    private var trimmedValue: String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
+            ProviderHeaderRow(
+                kind: providerKind,
+                subtitle: subtitle,
+                statusText: isConnected ? "Connected" : "Not set",
+                statusTone: isConnected ? .connected : .neutral
+            )
             HStack(spacing: 6) {
-                Text(kind.title).font(.callout)
-                Text(configured ? "stored in Keychain" : "not set")
-                    .font(.caption2)
-                    .foregroundStyle(configured ? Color.green : Color.secondary)
-                Spacer()
-            }
-            HStack(spacing: 6) {
-                SecureField("", text: $value, prompt: Text(kind == .gemini ? "Paste cURL or Cookie header" : "Paste API key"))
+                SecureField("", text: $value, prompt: Text(promptText))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
-                if kind == .gemini {
-                    Button("Use Copied Request") {
-                        let copied = NSPasteboard.general.string(forType: .string) ?? ""
-                        guard let cookies = GeminiWebClient.sessionCookies(from: copied) else {
-                            failure = "Copy a GetUserQuotaSummary or ListAvailableModels request as cURL first."
-                            return
-                        }
-                        save(cookies)
+                    .onSubmit {
+                        if !trimmedValue.isEmpty { save(value) }
                     }
-                }
                 Button("Save") {
                     save(value)
                 }
-                .disabled(value.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(trimmedValue.isEmpty)
                 Button("Remove") {
                     store.removeKey(kind)
-                    configured = store.hasKey(kind)
                     value = ""
-                    failure = configured ? "Could not remove from Keychain" : nil
-                    if !configured { savedNote = "\(kind.title) removed" }
+                    failure = store.hasKey(kind) ? "Could not remove from Keychain" : nil
+                    if failure == nil {
+                        savedNote = "\(kind.title) removed"
+                    }
                 }
-                .disabled(!configured)
+                .disabled(!store.hasKey(kind))
             }
-            Text(kind.hint).font(.caption2).foregroundStyle(.secondary)
             if let failure {
-                Text(failure).font(.caption2).foregroundStyle(.red)
+                Text(failure)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.vertical, 2)
-        .onAppear { configured = store.hasKey(kind) }
-        .onChange(of: store.isConnectingGemini) { _, _ in
-            if kind == .gemini { configured = store.hasKey(.gemini) }
-        }
-        .onChange(of: store.geminiConnectStatus) { _, _ in
-            if kind == .gemini { configured = store.hasKey(.gemini) }
-        }
     }
 
     private func save(_ credential: String) {
@@ -286,7 +692,6 @@ struct KeyField: View {
             return
         }
         value = ""
-        configured = store.hasKey(kind)
         failure = nil
         savedNote = "\(kind.title) stored in Keychain"
     }

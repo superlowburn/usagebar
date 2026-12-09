@@ -14,7 +14,7 @@ public enum ProviderKeyKind: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .gemini: return "Gemini browser session"
+        case .gemini: return "Gemini session"
         case .minimax: return "MiniMax M Plan API key"
         case .deepseek: return "DeepSeek API key"
         }
@@ -24,9 +24,9 @@ public enum ProviderKeyKind: String, CaseIterable, Identifiable, Sendable {
 
     public var hint: String {
         switch self {
-        case .gemini: return "Click Connect from Chrome to import automatically, or copy a GetUserQuotaSummary / ListAvailableModels cURL from antigravity.google.com/remote (or Cookie header). Stored in your login Keychain."
-        case .minimax: return "Only M Plan keys return quota; a pay-as-you-go key shows “M Plan key required”."
-        case .deepseek: return "DeepSeek shows prepaid balance, not a quota window."
+        case .gemini: return "Copy a GetUserQuotaSummary request as cURL from antigravity.google.com/remote, or paste a Cookie header."
+        case .minimax: return "Requires an M Plan key; pay-as-you-go keys do not include quota."
+        case .deepseek: return "Shows your prepaid balance instead of a quota window."
         }
     }
 }
