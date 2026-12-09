@@ -63,8 +63,7 @@ public enum GeminiOAuthAuth {
             return false
         }
         do {
-            try data.write(to: url, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            try SecureFile.writeAtomic0600(data, to: url)
             return true
         } catch {
             return false

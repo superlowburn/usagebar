@@ -17,7 +17,7 @@ UsageBar sits quietly in the top-right corner of your Mac and shows your remaini
 2. **Tells you if an AI is acting "nerfed" for everyone else right now.**
    Next to each provider is a small **green / yellow / red dot**. That comes from [IsItLobotomized](https://isitlobotomized.automadic.ai) — our free live status checker that watches official outage pages and Reddit chatter to spot when Claude, ChatGPT, Gemini, or DeepSeek is having a rough day. Hover over the dot for a quick summary, or click it to see what people are reporting.
 3. **Tracks your local usage and estimated spend.**
-   If you use Claude Code or Codex on your Mac, click any card to see how many tokens you used today (or this week/month) and what it roughly costs.
+   If you use Claude Code or Codex on your Mac, click the usage line on a Claude or Codex card to see how many tokens you used today (or this week/month) and what it roughly costs.
 4. **Watches your DeepSeek balance.**
    Shows how much prepaid credit you have left and roughly how many days it will last at your current pace.
 
@@ -30,7 +30,7 @@ Requires **macOS 14 (Sonoma) or newer**.
 1. Download **`UsageBar.app.zip`** from [**GitHub Releases**](https://github.com/superlowburn/usagebar/releases/latest).
 2. Double-click the zip file, then drag **`UsageBar.app`** into your **Applications** folder.
 3. Open **UsageBar**.
-   - **If macOS says it can't verify the developer:** Right-click **`UsageBar.app`** → click **Open** → click **Open** again. *(You only need to do this once — the app isn't paid-notarized through Apple yet.)*
+   - **If macOS says it can't verify the developer:** Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to UsageBar, then confirm **Open**. *(On macOS 14 Sonoma, you can also right-click `UsageBar.app` → **Open**. You only need to do this once — the app isn't paid-notarized through Apple yet.)*
 4. Look at the **top-right of your screen** (the menu bar). Click the icon to open UsageBar; click again or press `Esc` to close.
 
 > **Tip:** Open the gear menu → **Settings** to turn on **Launch UsageBar at login** and **Auto-install updates** so you never have to manually re-download it.
@@ -51,8 +51,8 @@ Anything you don't use just stays out of your way.
 ## Privacy
 
 - **Everything stays on your Mac.** UsageBar has no account, no cloud backend, and no tracking.
-- **Your keys stay in Apple's Keychain.** They are never saved to plain text files or sent anywhere except the AI provider you connected.
-- **Read-only network checks:** UsageBar only checks your enabled AI providers for your remaining limits, plus two public read-only feeds: [isitlobotomized.automadic.ai](https://isitlobotomized.automadic.ai) (the colored status dots) and GitHub Releases (to check for app updates).
+- **Your keys stay in Apple's Keychain.** API keys and imported Gemini Google session cookies (`__Secure-1PSID`, `__Secure-1PSIDTS`, `SAPISID`, etc., stored under `UsageBar-gemini`) live in your login Keychain and are never sent anywhere except the AI provider you connected.
+- **Minimal credential updates:** UsageBar checks your enabled AI providers for remaining limits, plus two public read-only feeds: [isitlobotomized.automadic.ai](https://isitlobotomized.automadic.ai) (the colored status dots) and GitHub Releases (to check for app updates). When an existing CLI OAuth token expires (Claude Code, Codex, or Gemini CLI), UsageBar refreshes it and updates those existing CLI credentials in place.
 
 ---
 
@@ -85,7 +85,7 @@ swift run                 # run unbundled
 ### Notes & limitations
 - Claude, Codex, Gemini, and MiniMax quota routes use the same internal endpoints their CLIs/web apps use and may rate-limit (`429` backs off 15 minutes and marks the reading `stale`).
 - Token and cost totals reflect **local CLI logs on this Mac only** (not web/mobile chats).
-- **Connect from Chrome** for Gemini temporarily needs Full Disk Access for `UsageBar.app` (can be turned right back off after one import), and stores only `__Secure-1PSID` / `__Secure-1PSIDTS` in Keychain under `UsageBar-gemini`. Enterprise Gemini Code Assist CLI users (`~/.gemini/oauth_creds.json`) connect automatically.
+- **Connect from Chrome** for Gemini temporarily needs Full Disk Access for `UsageBar.app` (can be turned right back off after one import), and stores the imported Google session cookies (`__Secure-1PSID`, `__Secure-1PSIDTS`, `SAPISID`, etc.) in Keychain under `UsageBar-gemini`. Enterprise Gemini Code Assist CLI users (`~/.gemini/oauth_creds.json`) connect automatically. When CLI OAuth tokens expire, UsageBar refreshes and updates the existing CLI credentials in place (`0600` for file-backed CLI credentials).
 - MiniMax requires an **M Plan** API key (pay-as-you-go keys do not return quota).
 
 </details>

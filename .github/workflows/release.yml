@@ -26,5 +26,6 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" \
             dist/UsageBar.app.zip \
+            dist/UsageBar.app.zip.sha256 \
             --title "UsageBar ${GITHUB_REF_NAME}" \
             --generate-notes

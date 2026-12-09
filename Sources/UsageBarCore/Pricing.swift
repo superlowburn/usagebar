@@ -76,13 +76,19 @@ public struct Pricing: Codable, Sendable {
     }
 
     /// Prefers the user's editable copy, then the copy bundled with the app.
+    /// When both exist, bundled models are merged underneath the user's models so
+    /// models shipped in future releases work automatically while user overrides win.
     public static func load() -> (pricing: Pricing, source: PricingSource) {
         let userURL = Paths.supportDirectory.appendingPathComponent("pricing.json")
-        if let data = try? Data(contentsOf: userURL), let pricing = try? decode(data) {
+        let bundled = Pricing.bundledData().flatMap { try? decode($0) }
+        if let data = try? Data(contentsOf: userURL), var pricing = try? decode(data) {
+            if let bundled {
+                pricing.models = bundled.models.merging(pricing.models) { _, userRate in userRate }
+            }
             return (pricing, .user(userURL))
         }
-        if let data = Pricing.bundledData(), let pricing = try? decode(data) {
-            return (pricing, .bundled)
+        if let bundled {
+            return (bundled, .bundled)
         }
         return (Pricing.empty, .fallback)
     }

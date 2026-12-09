@@ -138,7 +138,27 @@ final class RemoteProviderTests: XCTestCase {
         XCTAssertNotNil(burn)
         XCTAssertEqual(burn!.perDay, 1.0, accuracy: 0.0001)
         XCTAssertEqual(burn!.daysLeft ?? 0, 7.0, accuracy: 0.0001)
-        XCTAssertEqual(burn!.windowDays, 2)
+        XCTAssertEqual(burn!.windowDays, 3)
+    }
+
+    func testBalanceHistoryBurnIgnoresMidWeekTopUp() {
+        var history = BalanceHistory(entries: [])
+        let calendar = Calendar(identifier: .gregorian)
+        let day1 = ISOClock.date(from: "2026-12-01T12:00:00Z")!
+        let day2 = ISOClock.date(from: "2026-12-02T12:00:00Z")!
+        let day3 = ISOClock.date(from: "2026-12-03T12:00:00Z")!
+        let day4 = ISOClock.date(from: "2026-12-04T12:00:00Z")!
+
+        // Spend 2, then a top-up (+12), then spend 5: the top-up must not hide the burn.
+        history.record(BalanceReading(total: 10, currency: "USD", granted: 0, toppedUp: 10, isAvailable: true, fetchedAt: day1), now: day1)
+        history.record(BalanceReading(total: 8, currency: "USD", granted: 0, toppedUp: 8, isAvailable: true, fetchedAt: day2), now: day2)
+        history.record(BalanceReading(total: 20, currency: "USD", granted: 0, toppedUp: 20, isAvailable: true, fetchedAt: day3), now: day3)
+        history.record(BalanceReading(total: 15, currency: "USD", granted: 0, toppedUp: 15, isAvailable: true, fetchedAt: day4), now: day4)
+
+        let burn = history.burn(last7Days: day4, calendar: calendar)
+        XCTAssertNotNil(burn)
+        XCTAssertEqual(burn!.perDay, 7.0 / 3.0, accuracy: 0.0001)
+        XCTAssertEqual(burn!.windowDays, 3)
     }
 
     func testBalanceHistoryDropsUnchangedAndErroredReadings() {

@@ -334,6 +334,7 @@ public struct BalanceHistory: Codable, Sendable {
         try? FileManager.default.createDirectory(at: Paths.supportDirectory, withIntermediateDirectories: true)
         if let data = try? JSONEncoder().encode(self) {
             try? data.write(to: Self.fileURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.fileURL.path)
         }
     }
 
@@ -358,9 +359,15 @@ public struct BalanceHistory: Codable, Sendable {
         guard let firstDate = DayStamp.date(from: first.day, calendar: calendar),
               let lastDate = DayStamp.date(from: latest.day, calendar: calendar) else { return nil }
         let days = max(1, calendar.dateComponents([.day], from: firstDate, to: lastDate).day ?? 1)
-        let spent = first.total - latest.total
+        // Sum only positive day-to-day decreases so a mid-week top-up is not mistaken
+        // for negative spend (which previously hid the burn rate entirely).
+        var spent = 0.0
+        for i in 1..<recent.count {
+            let drop = recent[i - 1].total - recent[i].total
+            if drop > 0 { spent += drop }
+        }
         guard spent > 0 else { return nil }
         let perDay = spent / Double(days)
-        return BurnEstimate(perDay: perDay, daysLeft: perDay > 0 ? latest.total / perDay : nil, windowDays: recent.count)
+        return BurnEstimate(perDay: perDay, daysLeft: perDay > 0 ? latest.total / perDay : nil, windowDays: days)
     }
 }

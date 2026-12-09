@@ -1,7 +1,7 @@
 import Foundation
 
-public struct ModelPulseReading: Sendable, Equatable {
-    public enum Status: String, Sendable, Equatable {
+public struct ModelPulseReading: Codable, Sendable, Equatable {
+    public enum Status: String, Codable, Sendable, Equatable {
         case green
         case yellow
         case red
@@ -93,7 +93,7 @@ public enum LoboPulseClient {
         return out
     }
 
-    public static func fetch(url: URL = endpoint, timeout: TimeInterval = 5) async -> [ProviderKind: ModelPulseReading] {
+    public static func fetch(url: URL = endpoint, timeout: TimeInterval = 20) async -> [ProviderKind: ModelPulseReading] {
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("UsageBar/1.0 (+https://isitlobotomized.automadic.ai)", forHTTPHeaderField: "User-Agent")
@@ -106,5 +106,24 @@ public enum LoboPulseClient {
         } catch {
             return [:]
         }
+    }
+}
+
+/// Last known pulse readings, persisted so badges appear immediately on launch
+/// and survive the ~19s cold-cache latency of the live endpoint.
+public enum LoboPulseCache {
+    private static let key = "loboPulseCache.v1"
+
+    public static func load() -> [ProviderKind: ModelPulseReading] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let readings = try? JSONDecoder().decode([ProviderKind: ModelPulseReading].self, from: data) else {
+            return [:]
+        }
+        return readings
+    }
+
+    public static func save(_ readings: [ProviderKind: ModelPulseReading]) {
+        guard let data = try? JSONEncoder().encode(readings) else { return }
+        UserDefaults.standard.set(data, forKey: key)
     }
 }

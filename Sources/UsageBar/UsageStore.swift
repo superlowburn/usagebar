@@ -43,6 +43,7 @@ final class UsageStore: ObservableObject {
     static let shared = UsageStore()
 
     @Published private(set) var snapshot = UsageSnapshot()
+    @Published private(set) var lastUpdatedAt: Date?
     @Published private(set) var pricing: Pricing = .empty
     @Published private(set) var pricingSource: PricingSource = .fallback
     @Published private(set) var isScanning = false
@@ -65,6 +66,7 @@ final class UsageStore: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var lastQuotaFetch: Date?
     private var lastPulseFetch: Date?
+    private var isFetchingPulse = false
     private var lastUpdateCheck: Date?
     private var quotaBackoffUntil: Date?
     private var geminiSessionChanged = false
@@ -85,6 +87,7 @@ final class UsageStore: ObservableObject {
                 snapshot.quotas[kind] = cached
             }
         }
+        modelPulses = LoboPulseCache.load()
     }
 
     func start() {
@@ -148,9 +151,18 @@ final class UsageStore: ObservableObject {
                     self.updateStatusMessage = "Installed v\(release.version). Relaunching…"
                     let config = NSWorkspace.OpenConfiguration()
                     config.createsNewApplicationInstance = true
-                    NSWorkspace.shared.openApplication(at: installedURL, configuration: config) { _, _ in
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                            NSApplication.shared.terminate(nil)
+                    NSWorkspace.shared.openApplication(at: installedURL, configuration: config) { app, error in
+                        let launched = (error == nil && app != nil)
+                        let errorMessage = error?.localizedDescription
+                        Task { @MainActor in
+                            if launched {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                                    NSApplication.shared.terminate(nil)
+                                }
+                            } else {
+                                self.isInstallingUpdate = false
+                                self.updateStatusMessage = errorMessage ?? "Could not launch updated UsageBar."
+                            }
                         }
                     }
                 }
@@ -181,16 +193,18 @@ final class UsageStore: ObservableObject {
         guard !isScanning else { return }
         isScanning = true
         let previous = RollupCache.load()
-        // The usage endpoints rate limit aggressive polling, so a refresh that
-        // lands inside the cooldown reuses the last reading.
-        let cooldown = Date().timeIntervalSince(lastQuotaFetch ?? .distantPast) < 120
-            || Date() < (quotaBackoffUntil ?? .distantPast)
+        // The usage endpoints rate limit aggressive polling, so automatic refreshes
+        // inside the cooldown reuse the last reading. Manual and credential-change
+        // refreshes bypass the 120s cooldown while still respecting 429 backoff.
+        let now = Date()
+        let forceQuota = (reason == "manual" || reason == "key-saved" || reason == "key-removed" || reason == "gemini-chrome-import")
+        let inBackoff = now < (quotaBackoffUntil ?? .distantPast)
+        let cooldown = inBackoff || (!forceQuota && now.timeIntervalSince(lastQuotaFetch ?? .distantPast) < 120)
         let existingQuotas = snapshot.quotas
         let refreshGemini = geminiSessionChanged || !cooldown
-        let shouldRefreshPulse = Date().timeIntervalSince(lastPulseFetch ?? .distantPast) >= 300 || modelPulses.isEmpty
         geminiSessionChanged = false
+        refreshPulseIfNeeded(force: forceQuota)
         Task.detached(priority: .utility) {
-            async let pulseReading = shouldRefreshPulse ? LoboPulseClient.fetch() : nil
             let report = Scanner.scan(previous: previous)
             if report.cache.scannedAt != nil {
                 report.cache.save()
@@ -217,13 +231,15 @@ final class UsageStore: ObservableObject {
             let loaded = Pricing.load()
             let fetchedQuotas = quotas
             let fetchedBalance = deepseekBalance
-            let fetchedPulses = await pulseReading
 
             await MainActor.run {
                 var snapshot = UsageSnapshot()
                 snapshot.activities = report.providers
                 for kind in ProviderKind.allCases {
-                    if kind == .gemini && self.geminiSessionChanged { continue }
+                    if kind == .gemini && self.geminiSessionChanged {
+                        snapshot.quotas[.gemini] = self.snapshot.quotas[.gemini]
+                        continue
+                    }
                     guard let fresh = fetchedQuotas[kind] else {
                         snapshot.quotas[kind] = existingQuotas[kind]
                         continue
@@ -246,6 +262,11 @@ final class UsageStore: ObservableObject {
                 snapshot.error = report.error
                 if !cooldown {
                     self.lastQuotaFetch = Date()
+                    if fetchedQuotas.values.contains(where: \.hasWindows) {
+                        self.lastUpdatedAt = Date()
+                    }
+                } else if self.lastUpdatedAt == nil {
+                    self.lastUpdatedAt = report.cache.scannedAt
                 }
                 if fetchedQuotas.values.contains(where: { ($0.error ?? "").contains("429") }) {
                     self.quotaBackoffUntil = Date().addingTimeInterval(15 * 60)
@@ -268,10 +289,6 @@ final class UsageStore: ObservableObject {
                 }
                 self.balanceHistory = history
                 self.burn = history.burn()
-                if let fetchedPulses, !fetchedPulses.isEmpty {
-                    self.modelPulses = fetchedPulses
-                    self.lastPulseFetch = Date()
-                }
                 self.snapshot = snapshot
                 self.pricing = loaded.pricing
                 self.pricingSource = loaded.source
@@ -279,6 +296,24 @@ final class UsageStore: ObservableObject {
                 self.isScanning = false
                 NSLog("UsageBar: refreshed (\(reason)) in \(String(format: "%.2f", report.duration))s")
                 if self.geminiSessionChanged { self.refresh(reason: "gemini-session-changed") }
+            }
+        }
+    }
+
+    private func refreshPulseIfNeeded(force: Bool) {
+        guard !isFetchingPulse else { return }
+        let stale = Date().timeIntervalSince(lastPulseFetch ?? .distantPast) >= 300 || modelPulses.isEmpty
+        guard force || stale else { return }
+        isFetchingPulse = true
+        Task.detached(priority: .utility) {
+            let fetchedPulses = await LoboPulseClient.fetch()
+            await MainActor.run {
+                self.isFetchingPulse = false
+                if !fetchedPulses.isEmpty {
+                    LoboPulseCache.save(fetchedPulses)
+                    self.modelPulses = fetchedPulses
+                    self.lastPulseFetch = Date()
+                }
             }
         }
     }
@@ -346,11 +381,26 @@ final class UsageStore: ObservableObject {
 
     var hasGeminiOAuth: Bool { GeminiOAuthAuth.hasCredentials() }
 
-    nonisolated private static func appendDiagnostic(_ message: String) {
+    nonisolated private static let diagnosticLock = NSLock()
+    nonisolated private static let maxDiagnosticBytes: UInt64 = 256 * 1024
+    nonisolated private static let trimmedDiagnosticBytes = 64 * 1024
+
+    nonisolated static func appendDiagnostic(_ message: String) {
         let line = String(format: "%.3f ", Date().timeIntervalSince1970) + message + "\n"
         guard let data = line.data(using: .utf8) else { return }
         let url = Paths.supportDirectory.appendingPathComponent("diagnostics.log")
+        diagnosticLock.lock()
+        defer { diagnosticLock.unlock() }
         try? FileManager.default.createDirectory(at: Paths.supportDirectory, withIntermediateDirectories: true)
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let size = attrs[.size] as? UInt64,
+           size >= maxDiagnosticBytes,
+           let existing = try? Data(contentsOf: url) {
+            var trimmed = Data(existing.suffix(trimmedDiagnosticBytes))
+            trimmed.append(data)
+            try? trimmed.write(to: url, options: .atomic)
+            return
+        }
         if let handle = try? FileHandle(forWritingTo: url) {
             _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: data)
@@ -386,6 +436,8 @@ final class UsageStore: ObservableObject {
                 }
                 QuotaCache.save(imported.quota)
                 self.snapshot.quotas[.gemini] = imported.quota
+                self.lastUpdatedAt = Date()
+                self.geminiSessionChanged = true
                 self.geminiConnectError = nil
                 self.geminiNeedsPrivacyAccess = false
                 self.geminiConnectStatus = "Connected from Chrome (\(imported.profileName))"
@@ -521,11 +573,40 @@ extension UsageStore {
         snapshot.scannedAt = now
         snapshot.fileCount = 17
         store.snapshot = snapshot
+        store.lastUpdatedAt = now
         store.balances[.deepseek] = BalanceReading(
             total: 42.10, currency: "USD", granted: 2.00, toppedUp: 40.10,
             isAvailable: true, fetchedAt: now
         )
         store.burn = BurnEstimate(perDay: 1.20, daysLeft: 35, windowDays: 6)
+        store.modelPulses = [
+            .claude: ModelPulseReading(
+                provider: .claude,
+                status: .green,
+                verdict: "Looking solid",
+                summary: "Normal complaint volume over the past hour."
+            ),
+            .codex: ModelPulseReading(
+                provider: .codex,
+                status: .green,
+                verdict: "Looking solid",
+                summary: "Normal complaint volume over the past hour."
+            ),
+            .gemini: ModelPulseReading(
+                provider: .gemini,
+                status: .yellow,
+                verdict: "Mixed reports",
+                summary: "Slightly elevated reports of slow responses.",
+                crowdVotes1h: 7,
+                baselineRatio: 1.8
+            ),
+            .deepseek: ModelPulseReading(
+                provider: .deepseek,
+                status: .green,
+                verdict: "Looking solid",
+                summary: "Normal complaint volume over the past hour."
+            )
+        ]
         return store
     }
 }

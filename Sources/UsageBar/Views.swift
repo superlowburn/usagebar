@@ -29,34 +29,6 @@ enum ProviderTheme {
     }
 }
 
-struct MenuBarLabelView: View {
-    @ObservedObject var store: UsageStore
-
-    var body: some View {
-        Group {
-            switch store.settings.labelMode {
-            case .icon:
-                Image(nsImage: MenuBarIcon.image())
-            case .quota:
-                Text(store.menuBarText)
-                    .foregroundStyle(severityColor)
-            case .tokens:
-                Text("\(Format.tokens(store.todayTokens)) tok today")
-            case .cost:
-                Text("\(Format.money(store.todayCost, symbol: store.currencySymbol)) est.")
-            }
-        }
-        .font(.system(size: 12, weight: .medium))
-        .monospacedDigit()
-        .help(store.tooltip)
-    }
-
-    private var severityColor: Color {
-        guard let left = store.tightestLeft else { return .primary }
-        return ProviderTheme.severity(left)
-    }
-}
-
 private struct ContentHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -67,6 +39,7 @@ private struct ContentHeightKey: PreferenceKey {
 struct PopoverView: View {
     @ObservedObject var store: UsageStore
     var openSettings: () -> Void = {}
+    var closePopover: () -> Void = {}
     var heightLimit: CGFloat?
     var onPreferredHeight: ((CGFloat) -> Void)? = nil
     @State private var period: Period = .today
@@ -125,10 +98,10 @@ struct PopoverView: View {
                 ProgressView().controlSize(.small)
             }
             Spacer()
-            Text("Updated \(Format.relative(store.snapshot.scannedAt))")
+            Text("Updated \(Format.relative(store.lastUpdatedAt ?? store.snapshot.scannedAt))")
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
-                .help("Last local scan · \(store.snapshot.fileCount) log files")
+                .help("Last refresh · \(store.snapshot.fileCount) log files")
             Button {
                 store.reloadPricing()
                 store.refresh(reason: "manual")
@@ -194,6 +167,7 @@ struct PopoverView: View {
                     isExpanded: expanded.contains(kind),
                     hasLocalLogs: store.snapshot.activities[kind]?.sourceFiles ?? 0 > 0,
                     openSettings: openSettings,
+                    closePopover: closePopover,
                     reconnectGemini: { store.connectGeminiFromChrome() },
                     toggle: { toggle(kind) }
                 )
@@ -203,7 +177,8 @@ struct PopoverView: View {
                     balance: store.balances[.deepseek],
                     pulse: store.modelPulses[.deepseek],
                     burn: store.burn,
-                    openSettings: openSettings
+                    openSettings: openSettings,
+                    closePopover: closePopover
                 )
             }
             if !unconnectedNames.isEmpty {
@@ -308,6 +283,7 @@ struct QuotaCardView: View {
     let isExpanded: Bool
     let hasLocalLogs: Bool
     let openSettings: () -> Void
+    var closePopover: () -> Void = {}
     let reconnectGemini: () -> Void
     let toggle: () -> Void
 
@@ -389,7 +365,7 @@ struct QuotaCardView: View {
             }
             Spacer()
             if let pulse {
-                LoboPulseDot(pulse: pulse)
+                LoboPulseDot(pulse: pulse, onOpen: closePopover)
             } else if let quota, quota.hasWindows, !quota.isLive {
                 Text("cached")
                     .font(.system(size: 9))
@@ -431,7 +407,7 @@ struct QuotaCardView: View {
         let color = ProviderTheme.severity(window.leftPercent)
         let fraction = max(0.02, min(1.0, window.leftPercent / 100.0))
         let isEmpty = window.leftPercent <= 0.5
-        let labelText = isEmpty ? "Limit reached" : "\(window.displayLabel) limit"
+        let labelText = isEmpty ? "\(window.displayLabel) · Limit reached" : "\(window.displayLabel) limit"
         let resetText: String? = window.resetsAt.map { reset in
             let cd = Countdown.short(until: reset, now: now)
             return cd == "due" ? "Resetting now" : "Resets in \(cd)"
@@ -553,6 +529,7 @@ struct BalanceCardView: View {
     let pulse: ModelPulseReading?
     let burn: BurnEstimate?
     let openSettings: () -> Void
+    var closePopover: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -573,7 +550,7 @@ struct BalanceCardView: View {
                     .background(Capsule().fill(ProviderTheme.color(for: .deepseek).opacity(0.16)))
                     .foregroundStyle(ProviderTheme.color(for: .deepseek))
                 if let pulse {
-                    LoboPulseDot(pulse: pulse)
+                    LoboPulseDot(pulse: pulse, onOpen: closePopover)
                 }
                 Spacer()
                 if let balance, balance.error == nil || balance.error == "Add key in Settings" {
@@ -626,6 +603,7 @@ struct BalanceCardView: View {
 
 struct LoboPulseDot: View {
     let pulse: ModelPulseReading
+    var onOpen: () -> Void = {}
 
     private var dotColor: Color {
         switch pulse.status {
@@ -646,6 +624,7 @@ struct LoboPulseDot: View {
     var body: some View {
         Button {
             NSWorkspace.shared.open(LoboPulseClient.siteURL)
+            onOpen()
         } label: {
             HStack(spacing: 4) {
                 Circle()
@@ -661,5 +640,6 @@ struct LoboPulseDot: View {
         }
         .buttonStyle(.plain)
         .help(pulse.tooltip)
+        .accessibilityLabel("\(pulse.provider.displayName) status: \(label), \(pulse.verdict)")
     }
 }

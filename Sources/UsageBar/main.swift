@@ -13,7 +13,8 @@ final class SettingsWindow {
             let hosting = NSHostingController(rootView: SettingsView(store: store))
             let created = NSWindow(contentViewController: hosting)
             created.title = "UsageBar Settings"
-            created.styleMask = [.titled, .closable, .miniaturizable]
+            created.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            created.minSize = NSSize(width: 480, height: 500)
             created.isReleasedWhenClosed = false
             created.center()
             window = created
@@ -35,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        setupMainMenu()
         setupStatusItem()
         setupPopover()
 
@@ -63,17 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSLog("UsageBar: no status item button")
                 return
             }
-            let line = "UsageBar: status item visible=\(button.isHidden == false) frame=\(button.window?.frame.debugDescription ?? "nil")\n"
-            if let data = line.data(using: .utf8) {
-                let url = Paths.supportDirectory.appendingPathComponent("diagnostics.log")
-                if let handle = try? FileHandle(forWritingTo: url) {
-                    _ = try? handle.seekToEnd()
-                    try? handle.write(contentsOf: data)
-                    try? handle.close()
-                } else {
-                    try? data.write(to: url)
-                }
-            }
+            UsageStore.appendDiagnostic("status item visible=\(button.isHidden == false) frame=\(button.window?.frame.debugDescription ?? "nil")")
         }
 
         if ProcessInfo.processInfo.arguments.contains("--settings") {
@@ -94,6 +86,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "UsageBar")
+        appMenu.addItem(withTitle: "Quit UsageBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
@@ -104,19 +122,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.image = MenuBarIcon.image()
         }
         statusItem = item
-    }
-
-    private func diag(_ message: String) {
-        let line = String(format: "%.3f ", Date().timeIntervalSince1970) + message + "\n"
-        guard let data = line.data(using: .utf8) else { return }
-        let url = Paths.supportDirectory.appendingPathComponent("diagnostics.log")
-        if let handle = try? FileHandle(forWritingTo: url) {
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
-            try? handle.close()
-        } else {
-            try? data.write(to: url)
-        }
     }
 
     private func buttonScreenFrame() -> NSRect? {
@@ -136,15 +141,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             let inside = self.buttonScreenFrame()?.contains(NSEvent.mouseLocation) ?? false
             self.removeDismissMonitors()
-            self.diag("didClose insideButton=\(inside) STATE shown=0")
+            UsageStore.appendDiagnostic("didClose insideButton=\(inside) STATE shown=0")
         }
 
         NotificationCenter.default.addObserver(
             forName: NSPopover.didShowNotification,
             object: popover,
             queue: .main
-        ) { [weak self] _ in
-            self?.diag("didShow STATE shown=1")
+        ) { _ in
+            UsageStore.appendDiagnostic("didShow STATE shown=1")
         }
 
         let maxHeight = max(480, ((statusItem?.button?.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 800) - 48)
@@ -155,6 +160,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self else { return }
                     self.popover.performClose(nil)
                     SettingsWindow.shared.show(store: self.store)
+                },
+                closePopover: { [weak self] in
+                    self?.popover.performClose(nil)
                 },
                 heightLimit: maxHeight,
                 onPreferredHeight: { [weak self] h in
@@ -208,18 +216,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.toolTip = store.tooltip
         if let left = store.tightestLeft {
             button.appearsDisabled = false
-            statusItem?.button?.alphaValue = left <= 5 ? 0.95 : 1
+            button.alphaValue = left <= 5 ? 0.95 : 1
+        } else {
+            button.appearsDisabled = false
+            button.alphaValue = 1
         }
     }
 
     @objc private func statusItemClicked() {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            showStatusContextMenu()
+            return
+        }
         if popover.isShown {
-            diag("click: close (was shown)")
+            UsageStore.appendDiagnostic("click: close (was shown)")
             popover.performClose(nil)
         } else {
-            diag("click: open (was closed)")
+            UsageStore.appendDiagnostic("click: open (was closed)")
             showPopover()
         }
+    }
+
+    private func showStatusContextMenu() {
+        if popover.isShown {
+            popover.performClose(nil)
+        }
+        guard let button = statusItem?.button else { return }
+        let menu = NSMenu()
+        let refreshItem = NSMenuItem(title: "Refresh Now", action: #selector(menuRefreshNow), keyEquivalent: "")
+        refreshItem.target = self
+        menu.addItem(refreshItem)
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(menuOpenSettings), keyEquivalent: "")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+        menu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "Quit UsageBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        quitItem.target = NSApp
+        menu.addItem(quitItem)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+    }
+
+    @objc private func menuRefreshNow() {
+        store.reloadPricing()
+        store.refresh(reason: "manual")
+    }
+
+    @objc private func menuOpenSettings() {
+        SettingsWindow.shared.show(store: store)
     }
 
     private func showPopover() {
@@ -251,14 +294,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // A click on the status item belongs to the button's own toggle action;
             // closing here would race it and reopen on mouse-up.
             if self.buttonScreenFrame()?.contains(point) == true { return }
-            self.diag("outside click (global) — closing")
+            UsageStore.appendDiagnostic("outside click (global) — closing")
             self.popover.performClose(nil)
         }
         let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             guard let self, self.popover.isShown else { return event }
             if event.type == .keyDown {
                 if event.keyCode == 53 {
-                    self.diag("escape — closing")
+                    UsageStore.appendDiagnostic("escape — closing")
                     self.popover.performClose(nil)
                     return nil
                 }
@@ -270,7 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // The status button's own action toggles this one.
                 return event
             }
-            self.diag("outside click (local) — closing")
+            UsageStore.appendDiagnostic("outside click (local) — closing")
             self.popover.performClose(nil)
             return event
         }

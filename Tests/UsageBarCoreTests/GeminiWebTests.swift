@@ -339,6 +339,69 @@ final class GeminiWebTests: XCTestCase {
         XCTAssertEqual(PlanQuota.sanitizedBadgeName("PRO"), "PRO")
     }
 
+    func testSecureFileWritesAtomicallyWith0600Permissions() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("usagebar-securefile-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let target = dir.appendingPathComponent("oauth_creds.json")
+        try SecureFile.writeAtomic0600(Data(#"{"access_token":"first"}"#.utf8), to: target)
+        let firstPerms = try fm.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int
+        XCTAssertEqual(firstPerms, 0o600)
+        XCTAssertEqual(try Data(contentsOf: target), Data(#"{"access_token":"first"}"#.utf8))
+
+        XCTAssertTrue(GeminiOAuthAuth.save(["access_token": "second"], to: target))
+        let secondPerms = try fm.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int
+        XCTAssertEqual(secondPerms, 0o600)
+        XCTAssertEqual(GeminiOAuthAuth.load(from: target)?.credentials.accessToken, "second")
+
+        let remaining = try fm.contentsOfDirectory(atPath: dir.path)
+        XCTAssertEqual(remaining, ["oauth_creds.json"])
+    }
+
+    func testClaudeAuthSaveRejectsMissingOrUnsafeAccountNames() {
+        let sample: [String: Any] = ["claudeAiOauth": ["accessToken": "test"]]
+        XCTAssertFalse(ClaudeAuth.save(sample, account: nil))
+        XCTAssertFalse(ClaudeAuth.save(sample, account: ""))
+        XCTAssertFalse(ClaudeAuth.save(sample, account: "user\"injected"))
+        XCTAssertFalse(ClaudeAuth.save(sample, account: "user'injected"))
+        XCTAssertFalse(ClaudeAuth.save(sample, account: "user\ninjected"))
+        XCTAssertFalse(ClaudeAuth.save(sample, account: "user\\injected"))
+    }
+
+    func testChromeImporterSweepsOnlyStaleTempDirectories() throws {
+        let fm = FileManager.default
+        let sandbox = fm.temporaryDirectory.appendingPathComponent("usagebar-sweep-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: sandbox, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: sandbox) }
+
+        let now = Date()
+        let staleDate = now.addingTimeInterval(-600)
+
+        let staleChrome = sandbox.appendingPathComponent("usagebar-chrome-stale", isDirectory: true)
+        let freshChrome = sandbox.appendingPathComponent("usagebar-chrome-fresh", isDirectory: true)
+        let unrelatedStale = sandbox.appendingPathComponent("other-stale", isDirectory: true)
+
+        for url in [staleChrome, freshChrome, unrelatedStale] {
+            try fm.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        try fm.setAttributes([.modificationDate: staleDate], ofItemAtPath: staleChrome.path)
+        try fm.setAttributes([.modificationDate: staleDate], ofItemAtPath: unrelatedStale.path)
+
+        ChromeGeminiImporter.sweepStaleTempDirectories(in: sandbox, olderThan: 300, now: now)
+
+        XCTAssertFalse(fm.fileExists(atPath: staleChrome.path))
+        XCTAssertTrue(fm.fileExists(atPath: freshChrome.path))
+        XCTAssertTrue(fm.fileExists(atPath: unrelatedStale.path))
+    }
+
+    func testGeminiHintReflectsAntigravityEndpoints() {
+        let hint = ProviderKeyKind.gemini.hint
+        XCTAssertTrue(hint.contains("GetUserQuotaSummary"))
+        XCTAssertTrue(hint.contains("antigravity.google.com/remote"))
+        XCTAssertFalse(hint.contains("batchexecute"))
+    }
+
     private func writeCookieDB(at url: URL, rows: [(hostKey: String, name: String, encrypted: Data, lastAccess: Int64)]) throws {
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)

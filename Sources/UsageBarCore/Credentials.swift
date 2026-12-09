@@ -24,7 +24,7 @@ public enum ProviderKeyKind: String, CaseIterable, Identifiable, Sendable {
 
     public var hint: String {
         switch self {
-        case .gemini: return "Click Connect from Chrome to import your signed-in session automatically, or paste a copied Chrome batchexecute cURL / Cookie header. UsageBar keeps only the session cookies in your login Keychain."
+        case .gemini: return "Click Connect from Chrome to import automatically, or copy a GetUserQuotaSummary / ListAvailableModels cURL from antigravity.google.com/remote (or Cookie header). Stored in your login Keychain."
         case .minimax: return "Only M Plan keys return quota; a pay-as-you-go key shows “M Plan key required”."
         case .deepseek: return "DeepSeek shows prepaid balance, not a quota window."
         }
@@ -56,12 +56,16 @@ public enum ProviderKeys {
             secret = trimmed
         }
 
+        let hex = Data(secret.utf8).map { String(format: "%02x", $0) }.joined()
+        let command = "add-generic-password -U -s \(kind.service) -a usagebar -X \(hex)\n"
+        // `/usr/bin/security -i` splits stdin lines around 4096 bytes; refuse before deleting
+        // any existing item so we never overwrite a valid credential with a truncated value.
+        guard command.utf8.count <= 4000 else { return false }
+
         // Replace any legacy item (e.g. one created with a stale ad-hoc ACL) so
         // the Keychain entry is cleanly owned by /usr/bin/security.
         _ = Shell.run("/usr/bin/security", ["delete-generic-password", "-s", kind.service])
 
-        let hex = Data(secret.utf8).map { String(format: "%02x", $0) }.joined()
-        let command = "add-generic-password -U -s \(kind.service) -a usagebar -X \(hex)\n"
         let result = Shell.run("/usr/bin/security", ["-i"], stdin: Data(command.utf8))
         return result.status == 0
     }

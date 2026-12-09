@@ -113,6 +113,24 @@ final class ScannerTests: XCTestCase {
         XCTAssertEqual(second.providers[.claude]?.buckets.values.reduce(0) { $0 + $1.input }, 5)
     }
 
+    func testNewSessionFileDoesNotTriggerFullScan() throws {
+        let fileA = root.appendingPathComponent("claude/session-a.jsonl")
+        try Data(claudeLine(id: "m1", input: 100, output: 10).utf8).write(to: fileA)
+
+        let first = Scanner.scan(paths: paths(), previous: nil)
+        XCTAssertTrue(first.didFullScan)
+        XCTAssertEqual(first.providers[.claude]?.buckets.values.reduce(0) { $0 + $1.input }, 100)
+
+        let fileB = root.appendingPathComponent("claude/session-b.jsonl")
+        try Data(claudeLine(id: "m2", input: 50, output: 5).utf8).write(to: fileB)
+
+        let second = Scanner.scan(paths: paths(), previous: first.cache)
+        XCTAssertFalse(second.didFullScan)
+        let inputs = second.providers[.claude]?.buckets.values.reduce(0) { $0 + $1.input }
+        XCTAssertEqual(inputs, 150)
+        XCTAssertEqual(second.cache.files.count, 2)
+    }
+
     func testEmptySourceIsIdleNotZero() throws {
         let report = Scanner.scan(paths: paths(), previous: nil)
         let totals = Aggregator.totals(
