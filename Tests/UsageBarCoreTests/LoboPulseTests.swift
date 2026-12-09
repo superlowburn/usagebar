@@ -25,4 +25,20 @@ final class LoboPulseTests: XCTestCase {
         XCTAssertTrue(pulses[.claude]?.tooltip.contains("2.4× normal") == true)
         XCTAssertTrue(pulses[.claude]?.tooltip.contains("12 felt this (1h)") == true)
     }
+
+    func testModelPulseReadingCodableRoundTrip() throws {
+        let reading = ModelPulseReading(
+            provider: .claude,
+            status: .red,
+            verdict: "Rough day",
+            summary: "Spike in nerf complaints.",
+            crowdVotes1h: 12,
+            baselineRatio: 2.4
+        )
+        let readings: [ProviderKind: ModelPulseReading] = [.claude: reading, .codex: reading]
+        let data = try JSONEncoder().encode(readings)
+        let decoded = try JSONDecoder().decode([ProviderKind: ModelPulseReading].self, from: data)
+        XCTAssertEqual(decoded[.claude], reading)
+        XCTAssertEqual(decoded[.codex], reading)
+    }
 }

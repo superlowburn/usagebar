@@ -43,8 +43,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key><string>$APP_NAME</string>
     <key>CFBundleDisplayName</key><string>UsageBar</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.3.5</string>
-    <key>CFBundleVersion</key><string>8</string>
+    <key>CFBundleShortVersionString</key><string>1.4.0</string>
+    <key>CFBundleVersion</key><string>9</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
@@ -63,9 +63,11 @@ echo "built $APP"
 
 if [ "${1:-}" = "--zip" ] || [ "${2:-}" = "--zip" ]; then
     ZIP="$DIST/${APP_NAME}.app.zip"
-    rm -f "$ZIP"
+    SHA="$ZIP.sha256"
+    rm -f "$ZIP" "$SHA"
     ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
-    echo "packaged $ZIP"
+    (cd "$DIST" && shasum -a 256 "${APP_NAME}.app.zip" > "${APP_NAME}.app.zip.sha256")
+    echo "packaged $ZIP (+ $SHA)"
 fi
 
 if [ "${1:-}" = "--install" ] || [ "${2:-}" = "--install" ]; then

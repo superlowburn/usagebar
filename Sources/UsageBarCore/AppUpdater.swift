@@ -1,17 +1,20 @@
 import Foundation
+import CryptoKit
 
 public struct UpdateRelease: Sendable, Equatable {
     public let version: String
     public let tagName: String
     public let htmlURL: URL
     public let zipDownloadURL: URL?
+    public let sha256URL: URL?
     public let notes: String
 
-    public init(version: String, tagName: String, htmlURL: URL, zipDownloadURL: URL?, notes: String = "") {
+    public init(version: String, tagName: String, htmlURL: URL, zipDownloadURL: URL?, sha256URL: URL? = nil, notes: String = "") {
         self.version = version
         self.tagName = tagName
         self.htmlURL = htmlURL
         self.zipDownloadURL = zipDownloadURL
+        self.sha256URL = sha256URL
         self.notes = notes
     }
 }
@@ -80,11 +83,14 @@ public enum AppUpdater {
             return lower.hasSuffix(".zip") && lower.contains("usagebar")
         } ?? raw.assets?.first { $0.name.lowercased().hasSuffix(".zip") }
         let zipURL = zipAsset.flatMap { URL(string: $0.browser_download_url) }
+        let sha256Asset = raw.assets?.first { $0.name.lowercased().hasSuffix(".sha256") }
+        let sha256URL = sha256Asset.flatMap { URL(string: $0.browser_download_url) }
         return UpdateRelease(
             version: normalizeVersion(raw.tag_name),
             tagName: raw.tag_name,
             htmlURL: htmlURL,
             zipDownloadURL: zipURL,
+            sha256URL: sha256URL,
             notes: raw.body ?? ""
         )
     }
@@ -138,6 +144,17 @@ public enum AppUpdater {
             .appendingPathComponent("UsageBar.app", isDirectory: true)
     }
 
+    /// Compares the SHA-256 of `fileURL` against `expectedHex`, accepting either a bare
+    /// 64-character hex digest or standard `shasum -a 256` output like `"<hex>  UsageBar.app.zip"`.
+    public static func verifySHA256(fileURL: URL, expectedHex: String) throws -> Bool {
+        let data = try Data(contentsOf: fileURL)
+        let digest = SHA256.hash(data: data)
+        let actual = digest.map { String(format: "%02x", $0) }.joined()
+        let trimmed = expectedHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hex = trimmed.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? trimmed
+        return actual == hex.lowercased()
+    }
+
     /// Downloads the release .zip, extracts UsageBar.app, replaces `targetAppURL` (defaulting to the running `.app` in place), and returns the installed app URL.
     public static func downloadAndInstall(
         release: UpdateRelease,
@@ -150,6 +167,20 @@ public enum AppUpdater {
         let (tempZip, response) = try await URLSession.shared.download(for: req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw AppUpdaterError.invalidResponse
+        }
+        defer { try? FileManager.default.removeItem(at: tempZip) }
+
+        if let shaURL = release.sha256URL {
+            var checksumReq = URLRequest(url: shaURL, timeoutInterval: 30)
+            checksumReq.setValue("UsageBar-Updater", forHTTPHeaderField: "User-Agent")
+            let (checksumData, checksumResponse) = try await URLSession.shared.data(for: checksumReq)
+            guard let checksumHTTP = checksumResponse as? HTTPURLResponse, (200..<300).contains(checksumHTTP.statusCode),
+                  let checksumText = String(data: checksumData, encoding: .utf8) else {
+                throw AppUpdaterError.installFailed("Could not fetch SHA-256 checksum.")
+            }
+            guard (try? verifySHA256(fileURL: tempZip, expectedHex: checksumText)) == true else {
+                throw AppUpdaterError.installFailed("Downloaded archive failed SHA-256 verification.")
+            }
         }
 
         let fm = FileManager.default

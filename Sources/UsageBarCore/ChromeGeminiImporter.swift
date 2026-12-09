@@ -257,11 +257,40 @@ public enum ChromeGeminiImporter {
         return .success(results.map { ($0.profileName, $0.url) })
     }
 
+    static func sweepStaleTempDirectories(
+        in root: URL = FileManager.default.temporaryDirectory,
+        olderThan maxAge: TimeInterval = 300,
+        now: Date = Date()
+    ) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey, .creationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        let cutoff = now.addingTimeInterval(-maxAge)
+        for entry in entries {
+            guard entry.lastPathComponent.hasPrefix("usagebar-chrome-") else { continue }
+            guard let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .creationDateKey]),
+                  values.isDirectory == true else { continue }
+            let timestamp = values.contentModificationDate ?? values.creationDate ?? .distantPast
+            if timestamp < cutoff {
+                try? fm.removeItem(at: entry)
+            }
+        }
+    }
+
     static func readRawCookies(from cookieDB: URL) -> Result<[RawCookieRow], ChromeImportError> {
         let fm = FileManager.default
+        sweepStaleTempDirectories(in: fm.temporaryDirectory)
         let tempDir = fm.temporaryDirectory.appendingPathComponent("usagebar-chrome-\(UUID().uuidString)", isDirectory: true)
         do {
-            try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            try fm.createDirectory(
+                at: tempDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
         } catch {
             return .failure(.noGeminiCookies)
         }
@@ -270,6 +299,7 @@ public enum ChromeGeminiImporter {
         let destDB = tempDir.appendingPathComponent("Cookies")
         do {
             try fm.copyItem(at: cookieDB, to: destDB)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destDB.path)
         } catch {
             if isPermissionError(error) { return .failure(.chromeAccessDenied) }
             return .failure(.noGeminiCookies)
@@ -277,7 +307,10 @@ public enum ChromeGeminiImporter {
         for suffix in ["-wal", "-shm"] {
             let sidecar = URL(fileURLWithPath: cookieDB.path + suffix)
             if fm.fileExists(atPath: sidecar.path) {
-                try? fm.copyItem(at: sidecar, to: URL(fileURLWithPath: destDB.path + suffix))
+                let destSidecar = URL(fileURLWithPath: destDB.path + suffix)
+                if (try? fm.copyItem(at: sidecar, to: destSidecar)) != nil {
+                    try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destSidecar.path)
+                }
             }
         }
 

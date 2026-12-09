@@ -1,5 +1,32 @@
 import Foundation
 
+enum SecureFile {
+    /// Writes data to a unique `0600` temporary file in the destination directory
+    /// and atomically replaces `url` via `rename(2)`, avoiding any `0644` TOCTOU window.
+    static func writeAtomic0600(_ data: Data, to url: URL) throws {
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let tmpURL = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        guard fm.createFile(
+            atPath: tmpURL.path,
+            contents: data,
+            attributes: [.posixPermissions: 0o600]
+        ) else {
+            let err = errno != 0 ? errno : EIO
+            try? fm.removeItem(at: tmpURL)
+            throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO)
+        }
+
+        if rename(tmpURL.path, url.path) != 0 {
+            let err = errno != 0 ? errno : EIO
+            try? fm.removeItem(at: tmpURL)
+            throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO)
+        }
+    }
+}
+
 enum Shell {
     @discardableResult
     static func run(_ path: String, _ arguments: [String], stdin: Data? = nil) -> (status: Int32, out: Data) {
@@ -92,16 +119,23 @@ public enum ClaudeAuth {
     }
 
     /// Writes refreshed tokens back into the same Keychain item, preserving every
-    /// other field. Never logs the payload.
+    /// other field. Passes the payload hex-encoded over stdin so it never appears
+    /// in process arguments or logs.
     public static func save(_ object: [String: Any], account: String?) -> Bool {
-        guard let data = try? JSONSerialization.data(withJSONObject: object, options: []),
-              let json = String(data: data, encoding: .utf8) else { return false }
-        var arguments = ["add-generic-password", "-U", "-s", service]
-        if let account, !account.isEmpty {
-            arguments += ["-a", account]
+        guard let account,
+              !account.isEmpty,
+              !account.unicodeScalars.contains(where: { $0.value < 0x20 || $0 == "\"" || $0 == "'" || $0 == "\\" }) else {
+            return false
         }
-        arguments += ["-w", json]
-        let result = Shell.run("/usr/bin/security", arguments)
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: []) else {
+            return false
+        }
+        let hex = data.map { String(format: "%02x", $0) }.joined()
+        let command = "add-generic-password -U -s \"\(service)\" -a \"\(account)\" -X \(hex)\n"
+        // `/usr/bin/security -i` splits stdin lines around 4096 bytes and would write
+        // a truncated value; fail safe rather than corrupting Claude Code's Keychain item.
+        guard command.utf8.count <= 4000 else { return false }
+        let result = Shell.run("/usr/bin/security", ["-i"], stdin: Data(command.utf8))
         return result.status == 0
     }
 
@@ -148,15 +182,8 @@ public enum CodexAuth {
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .prettyPrinted]) else {
             return false
         }
-        let url = fileURL
-        let backup = url.appendingPathExtension("usagebar-backup")
-        if let existing = try? Data(contentsOf: url) {
-            try? existing.write(to: backup, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
-        }
         do {
-            try data.write(to: url, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            try SecureFile.writeAtomic0600(data, to: fileURL)
             return true
         } catch {
             return false

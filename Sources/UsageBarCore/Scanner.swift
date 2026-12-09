@@ -43,7 +43,9 @@ public enum Scanner {
         if let previous {
             let known = Set(previous.files.keys)
             let listed = Set(all.map(\.path))
-            if previous.version != RollupCache.currentVersion || known != listed {
+            // Only start over when parsing rules changed or a previously tracked file
+            // was deleted/moved. Brand-new session files are scanned incrementally.
+            if previous.version != RollupCache.currentVersion || !known.isSubset(of: listed) {
                 base = nil
             }
         }

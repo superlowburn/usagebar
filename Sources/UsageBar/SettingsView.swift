@@ -129,9 +129,19 @@ struct SettingsView: View {
                 DisclosureGroup("Manual / Advanced setup") {
                     KeyField(kind: .gemini, store: store, savedNote: $savedNote)
                     LabeledContent("Enterprise CLI") {
-                        Text(store.hasGeminiOAuth ? "Connected (~/.gemini/oauth_creds.json)" : "Not detected")
-                            .font(.caption)
-                            .foregroundStyle(store.hasGeminiOAuth ? Color.green : Color.secondary)
+                        if isGeminiEnterpriseConnected {
+                            Text("Connected (~/.gemini/oauth_creds.json)")
+                                .font(.caption)
+                                .foregroundStyle(Color.green)
+                        } else if store.hasGeminiOAuth {
+                            Text("Detected (~/.gemini/oauth_creds.json)")
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
+                        } else {
+                            Text("Not detected")
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
+                        }
                     }
                 }
             }
@@ -166,8 +176,15 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 640)
+        .frame(minWidth: 480, idealWidth: 520, minHeight: 500, idealHeight: 640)
         .onAppear { launchAtLogin = LoginItem.isEnabled }
+    }
+
+    private var isGeminiEnterpriseConnected: Bool {
+        guard store.hasGeminiOAuth else { return false }
+        let error = store.snapshot.quotas[.gemini]?.error
+        return error?.localizedCaseInsensitiveContains("retired") != true
+            && error?.localizedCaseInsensitiveContains("enterprise") != true
     }
 
     private var claudeStatus: String {
@@ -220,13 +237,14 @@ struct KeyField: View {
                 Spacer()
             }
             HStack(spacing: 6) {
-                SecureField(kind == .gemini ? "Paste Cookie header" : "Paste key", text: $value)
+                SecureField("", text: $value, prompt: Text(kind == .gemini ? "Paste cURL or Cookie header" : "Paste API key"))
+                    .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                 if kind == .gemini {
                     Button("Use Copied Request") {
                         let copied = NSPasteboard.general.string(forType: .string) ?? ""
                         guard let cookies = GeminiWebClient.sessionCookies(from: copied) else {
-                            failure = "Copy a Gemini batchexecute request as cURL first."
+                            failure = "Copy a GetUserQuotaSummary or ListAvailableModels request as cURL first."
                             return
                         }
                         save(cookies)
