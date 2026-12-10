@@ -18,7 +18,7 @@ public enum ChromeImportError: Error, Equatable, Sendable {
         case .chromeNotFound:
             return "Google Chrome profile data was not found."
         case .chromeAccessDenied:
-            return "macOS blocked access to Chrome’s data. Allow UsageBar in Privacy & Security, then try again."
+            return "macOS blocked access to Chrome’s data. In Full Disk Access, allow UsageBar and relaunch it. After an update, remove UsageBar (−) and re-add (+) it instead of toggling."
         case .chromeKeyNotFound:
             return "Chrome Safe Storage key was not found in your login Keychain."
         case .keychainDenied:
