@@ -85,7 +85,7 @@ swift run                 # run unbundled
 ### Notes & limitations
 - Claude, Codex, Gemini, and MiniMax quota routes use the same internal endpoints their CLIs/web apps use and may rate-limit (`429` backs off 15 minutes and marks the reading `stale`).
 - Token and cost totals reflect **local CLI logs on this Mac only** (not web/mobile chats).
-- **Connect from Chrome** for Gemini temporarily needs Full Disk Access for `UsageBar.app` (can be turned right back off after one import), and stores the imported Google session cookies (`__Secure-1PSID`, `__Secure-1PSIDTS`, `SAPISID`, etc.) in Keychain under `UsageBar-gemini`. Enterprise Gemini Code Assist CLI users (`~/.gemini/oauth_creds.json`) connect automatically. When CLI OAuth tokens expire, UsageBar refreshes and updates the existing CLI credentials in place (`0600` for file-backed CLI credentials).
+- **Connect from Chrome** for Gemini temporarily needs Full Disk Access for `UsageBar.app` (can be turned right back off after one import), and stores the imported Google session cookies (`__Secure-1PSID`, `__Secure-1PSIDTS`, `SAPISID`, etc.) in Keychain under `UsageBar-gemini`. If macOS blocks Chrome access again after updating an ad-hoc build, remove UsageBar (`−`) from **Full Disk Access**, re-add (`+`) the running `UsageBar.app`, and relaunch it (toggling off/on preserves the old signature). Enterprise Gemini Code Assist CLI users (`~/.gemini/oauth_creds.json`) connect automatically. When CLI OAuth tokens expire, UsageBar refreshes and updates the existing CLI credentials in place (`0600` for file-backed CLI credentials).
 - MiniMax requires an **M Plan** API key (pay-as-you-go keys do not return quota).
 
 </details>

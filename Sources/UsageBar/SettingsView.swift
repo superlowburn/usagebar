@@ -260,9 +260,16 @@ struct SettingsView: View {
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
                     if store.geminiNeedsPrivacyAccess {
-                        Button("Open Privacy Settings") {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-                                NSWorkspace.shared.open(url)
+                        HStack(spacing: 8) {
+                            Button("Open Full Disk Access") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            if Bundle.main.bundleURL.pathExtension == "app" {
+                                Button("Reveal UsageBar.app") {
+                                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                                }
                             }
                         }
                         .controlSize(.small)

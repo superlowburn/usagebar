@@ -402,6 +402,14 @@ final class GeminiWebTests: XCTestCase {
         XCTAssertFalse(hint.contains("batchexecute"))
     }
 
+    func testChromeAccessDeniedMessageGuidesRemoveAndReadd() {
+        let message = ChromeImportError.chromeAccessDenied.message
+        XCTAssertTrue(message.contains("Full Disk Access"))
+        XCTAssertTrue(message.contains("relaunch"))
+        XCTAssertTrue(message.contains("remove"))
+        XCTAssertTrue(message.contains("re-add"))
+    }
+
     private func writeCookieDB(at url: URL, rows: [(hostKey: String, name: String, encrypted: Data, lastAccess: Int64)]) throws {
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
