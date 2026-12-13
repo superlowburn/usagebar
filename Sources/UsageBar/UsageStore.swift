@@ -21,13 +21,14 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
 @MainActor
 final class AppSettings: ObservableObject {
-    @AppStorage("labelMode") var labelModeRaw: String = LabelMode.icon.rawValue
+    @AppStorage("labelMode") var labelModeRaw: String = LabelMode.alerts.rawValue
     @AppStorage("refreshMinutes") var refreshMinutes: Int = 5
     @AppStorage("showModelBreakdown") var showModelBreakdown: Bool = true
     @AppStorage("autoCheckUpdates") var autoCheckUpdates: Bool = true
     @AppStorage("autoInstallUpdates") var autoInstallUpdates: Bool = false
 
     enum LabelMode: String, CaseIterable, Identifiable {
+        case alerts
         case icon
         case quota
         case tokens
@@ -35,6 +36,7 @@ final class AppSettings: ObservableObject {
         var id: String { rawValue }
         var title: String {
             switch self {
+            case .alerts: return "Icon + alerts"
             case .icon: return "Icon only"
             case .quota: return "Quota left"
             case .tokens: return "Today's tokens"
@@ -48,7 +50,7 @@ final class AppSettings: ObservableObject {
             if let stored = UserDefaults.standard.string(forKey: "labelMode") {
                 return LabelMode(rawValue: stored) ?? .icon
             }
-            return .icon
+            return .alerts
         }
         set { labelModeRaw = newValue.rawValue }
     }
@@ -88,7 +90,8 @@ final class UsageStore: ObservableObject {
     private var lastPulseFetch: Date?
     private var isFetchingPulse = false
     private var lastUpdateCheck: Date?
-    private var quotaBackoffUntil: Date?
+    private var backoff: [ProviderKind: Date] = [:]
+    private var quotaHistory: [ProviderKind: [PlanQuota]] = [:]
     private var lastResetTriggeredFor: Date?
     private var keyCacheGeneration = 0
     private var pendingForceRefreshReason: String?
@@ -269,12 +272,13 @@ final class UsageStore: ObservableObject {
         // inside the cooldown reuse the last reading. Manual and credential-change
         // refreshes bypass the 120s cooldown while still respecting 429 backoff.
         let now = Date()
-        let inBackoff = now < (quotaBackoffUntil ?? .distantPast)
-        let cooldown = inBackoff || (!forceQuota && now.timeIntervalSince(lastQuotaFetch ?? .distantPast) < 120)
+        let cooldown = !forceQuota && now.timeIntervalSince(lastQuotaFetch ?? .distantPast) < 120
+        let paused = Set(backoff.filter { $0.value > now }.keys)
         let existingQuotas = snapshot.quotas
         let existingBalances = balances
         let capturedKeyGen = keyCacheGeneration
-        let refreshGemini = geminiSessionChanged || !cooldown
+        let refreshGemini = geminiSessionChanged || (!cooldown && !paused.contains(.gemini))
+        let refreshBalance = !cooldown && !paused.contains(.deepseek)
         geminiSessionChanged = false
         refreshPulseIfNeeded(force: forceQuota)
         Task.detached(priority: .utility) {
@@ -284,27 +288,18 @@ final class UsageStore: ObservableObject {
                 report.cache.save()
             }
             var quotas: [ProviderKind: PlanQuota] = [:]
-            var deepseekBalance: BalanceReading?
-            async let geminiQuota = refreshGemini
-                ? GeminiQuotaClient.fetch(cookieHeader: ProviderKeys.load(.gemini))
-                : nil
-            if cooldown {
-                quotas[.claude] = QuotaCache.load(.claude)
-                quotas[.codex] = QuotaCache.load(.codex)
-                quotas[.minimax] = QuotaCache.load(.minimax)
-            } else {
-                async let minimaxQuota = MiniMaxClient.fetch(key: ProviderKeys.load(.minimax))
-                deepseekBalance = await DeepSeekClient.fetch(key: ProviderKeys.load(.deepseek))
-                async let claudeQuota = ClaudeQuotaClient.fetch()
-                async let codexQuota = CodexQuotaClient.fetch(fallback: report.cache.codexQuota)
-                quotas[.claude] = await claudeQuota
-                quotas[.codex] = await codexQuota
-                quotas[.minimax] = await minimaxQuota
-            }
+            async let geminiQuota = refreshGemini ? GeminiQuotaClient.fetch(cookieHeader: ProviderKeys.load(.gemini)) : nil
+            async let minimaxQuota = cooldown || paused.contains(.minimax) ? nil : MiniMaxClient.fetch(key: ProviderKeys.load(.minimax))
+            async let claudeQuota = cooldown || paused.contains(.claude) ? nil : ClaudeQuotaClient.fetch()
+            async let codexQuota = cooldown || paused.contains(.codex) ? nil : CodexQuotaClient.fetch(fallback: report.cache.codexQuota)
+            async let deepseekBalance = refreshBalance ? DeepSeekClient.fetch(key: ProviderKeys.load(.deepseek)) : nil
+            quotas[.claude] = await claudeQuota
+            quotas[.codex] = await codexQuota
+            quotas[.minimax] = await minimaxQuota
             quotas[.gemini] = await geminiQuota
             let loaded = Pricing.load()
             let fetchedQuotas = quotas
-            let fetchedBalance = deepseekBalance
+            let fetchedBalance = await deepseekBalance
 
             await MainActor.run {
                 if self.keyCacheGeneration == capturedKeyGen {
@@ -325,10 +320,21 @@ final class UsageStore: ObservableObject {
                         snapshot.quotas[kind] = existingQuotas[kind]
                         continue
                     }
+                    if fresh.error?.contains("429") == true {
+                        self.backoff[kind] = Date().addingTimeInterval(900)
+                    }
                     if fresh.hasWindows {
+                        var history = self.quotaHistory[kind, default: []]
+                        if let prior = existingQuotas[kind], prior.isLive, prior.error == nil || prior.error == "token refreshed" {
+                            history.append(prior)
+                        } else {
+                            history.removeAll()
+                        }
+                        history.removeAll { fresh.fetchedAt.timeIntervalSince($0.fetchedAt) > 3600 }
+                        self.quotaHistory[kind] = history
                         QuotaCache.save(fresh)
                         snapshot.quotas[kind] = fresh
-                    } else if var cached = QuotaCache.load(kind) {
+                    } else if var cached = existingQuotas[kind], cached.hasWindows {
                         cached.error = (fresh.error ?? "Refresh failed") + " — showing last reading"
                         snapshot.quotas[kind] = cached
                     } else {
@@ -343,14 +349,15 @@ final class UsageStore: ObservableObject {
                 snapshot.error = report.error
                 if !cooldown {
                     self.lastQuotaFetch = Date()
-                    if fetchedQuotas.values.contains(where: \.hasWindows) {
+                    if fetchedQuotas.values.contains(where: { $0.isLive && $0.hasWindows }) ||
+                        (fetchedBalance != nil && fetchedBalance?.error == nil) {
                         self.lastUpdatedAt = Date()
                     }
                 } else if self.lastUpdatedAt == nil {
                     self.lastUpdatedAt = report.cache.scannedAt
                 }
-                if fetchedQuotas.values.contains(where: { ($0.error ?? "").contains("429") }) {
-                    self.quotaBackoffUntil = Date().addingTimeInterval(15 * 60)
+                if fetchedBalance?.error?.contains("429") == true {
+                    self.backoff[.deepseek] = Date().addingTimeInterval(900)
                 }
 
                 var history = BalanceHistory.load()
@@ -363,7 +370,7 @@ final class UsageStore: ObservableObject {
                     } else {
                         self.balances[.deepseek] = nil
                     }
-                } else if !cooldown {
+                } else if refreshBalance {
                     if let deepseekBalance = fetchedBalance {
                         if deepseekBalance.error == nil {
                             history.record(deepseekBalance, now: Date())
@@ -443,16 +450,58 @@ final class UsageStore: ObservableObject {
 
     var currencySymbol: String { pricing.currencySymbol }
 
-    var menuBarText: String {
-        QuotaSummary.menuBarText(
-            claude: snapshot.quotas[.claude], codex: snapshot.quotas[.codex], gemini: snapshot.quotas[.gemini]
-        )
+    private func shouldShowQuotaProvider(_ kind: ProviderKind) -> Bool {
+        let quota = snapshot.quotas[kind]
+        if quota?.hasWindows == true { return true }
+        if (snapshot.activities[kind]?.sourceFiles ?? 0) > 0 { return true }
+
+        switch kind {
+        case .claude:
+            guard let error = quota?.error, !error.isEmpty else { return false }
+            return error.localizedCaseInsensitiveContains("re-connect")
+                || error.localizedCaseInsensitiveContains("expired")
+                || error.localizedCaseInsensitiveContains("rate limited")
+                || error.localizedCaseInsensitiveContains("rejected")
+                || error.localizedCaseInsensitiveContains("http")
+        case .codex:
+            guard let error = quota?.error, !error.isEmpty else { return false }
+            return error.localizedCaseInsensitiveContains("expired")
+                || error.localizedCaseInsensitiveContains("rate limited")
+                || error.localizedCaseInsensitiveContains("rejected")
+                || error.localizedCaseInsensitiveContains("http")
+        case .gemini:
+            return hasKey(.gemini)
+                || (quota?.error?.localizedCaseInsensitiveContains("expired") == true)
+        case .minimax:
+            return hasKey(.minimax)
+        case .deepseek:
+            return false
+        }
     }
 
-    var tooltip: String {
-        QuotaSummary.tooltip(
-            claude: snapshot.quotas[.claude], codex: snapshot.quotas[.codex], gemini: snapshot.quotas[.gemini]
-        )
+    private var shouldShowDeepSeek: Bool {
+        if hasKey(.deepseek) { return true }
+        if (snapshot.activities[.deepseek]?.sourceFiles ?? 0) > 0 { return true }
+        guard let balance = balances[.deepseek] else { return false }
+        return balance.error != "Add key in Settings" || balance.isAvailable
+    }
+
+    func pulse(for kind: ProviderKind, now: Date) -> ModelPulseReading? {
+        guard isSample || now.timeIntervalSince(lastPulseFetch ?? .distantPast) < 600 else { return nil }
+        return modelPulses[kind]
+    }
+
+    var quotaMaxAge: TimeInterval { TimeInterval(max(2, settings.refreshMinutes) * 60 + 60) }
+
+    func glances(now: Date) -> [Glance] {
+        return ProviderKind.allCases.compactMap { kind in
+            guard kind == .deepseek ? shouldShowDeepSeek : shouldShowQuotaProvider(kind) else { return nil }
+            let quota = snapshot.quotas[kind]
+            let previous = quotaHistory[kind]?.last { (quota?.fetchedAt.timeIntervalSince($0.fetchedAt) ?? 0) >= 600 }
+            return Glance(kind: kind, quota: quota, previous: previous,
+                          balance: balances[kind], burn: burn, pulse: pulse(for: kind, now: now)?.status,
+                          now: now, maxAge: quotaMaxAge)
+        }
     }
 
     func saveKey(_ key: String, for kind: ProviderKeyKind) -> Bool {
@@ -542,6 +591,7 @@ final class UsageStore: ObservableObject {
                 QuotaCache.save(imported.quota)
                 self.keyCacheGeneration &+= 1
                 self.configuredKeys.insert(.gemini)
+                self.quotaHistory[.gemini] = nil
                 self.snapshot.quotas[.gemini] = imported.quota
                 self.lastUpdatedAt = Date()
                 self.geminiSessionChanged = true
@@ -562,15 +612,12 @@ final class UsageStore: ObservableObject {
     }
 
     private func clearGeminiQuota() {
+        quotaHistory[.gemini] = nil
+        geminiConnectStatus = nil
+        geminiConnectError = nil
         QuotaCache.remove(.gemini)
         snapshot.quotas[.gemini] = nil
         geminiSessionChanged = true
-    }
-
-    var tightestLeft: Double? {
-        [snapshot.quotas[.claude], snapshot.quotas[.codex], snapshot.quotas[.gemini], snapshot.quotas[.minimax]]
-            .compactMap { $0?.tightest?.leftPercent }
-            .min()
     }
 
     func reloadPricing() {
@@ -614,7 +661,7 @@ extension UsageStore {
     /// A store filled with plausible sample numbers, used only to render the
     /// README screenshot and QA suite. It never scans, calls an API, or touches
     /// UserDefaults or disk caches.
-    static func sample() -> UsageStore {
+    static func sample(low: Bool = false, stale: Bool = false) -> UsageStore {
         let store = UsageStore(loadCaches: false)
         var snapshot = UsageSnapshot()
         let today = DayStamp.string(for: Date())
@@ -647,6 +694,20 @@ extension UsageStore {
             fetchedAt: now,
             source: .live
         )
+        if var claude = snapshot.quotas[.claude] {
+            if low {
+                claude.fetchedAt = now.addingTimeInterval(-1200)
+                claude.windows[1].usedPercent = 91
+                store.quotaHistory[.claude] = [claude]
+                claude.fetchedAt = now
+                claude.windows[1].usedPercent = 94
+            }
+            if stale {
+                claude.fetchedAt = now.addingTimeInterval(-1920)
+                claude.error = "Refresh failed — showing last reading"
+            }
+            snapshot.quotas[.claude] = claude
+        }
         snapshot.quotas[.codex] = PlanQuota(
             provider: .codex,
             planName: "pro",

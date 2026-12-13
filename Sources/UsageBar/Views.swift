@@ -12,13 +12,13 @@ enum ProviderTheme {
         }
     }
 
-    static func initial(for kind: ProviderKind) -> String {
+    static func symbol(for kind: ProviderKind) -> String {
         switch kind {
-        case .claude: return "C"
-        case .codex: return "X"
-        case .gemini: return "G"
-        case .minimax: return "M"
-        case .deepseek: return "D"
+        case .claude: return "sun.max.fill"
+        case .codex: return "terminal.fill"
+        case .gemini: return "sparkle"
+        case .minimax: return "waveform"
+        case .deepseek: return "water.waves"
         }
     }
 
@@ -44,7 +44,7 @@ struct PopoverView: View {
     var heightLimit: CGFloat?
     var onPreferredHeight: ((CGFloat) -> Void)? = nil
     @State private var period: Period = .today
-    @State private var expanded: Set<ProviderKind> = []
+    @State var expanded: ProviderKind? = nil
     @State private var measuredHeight: CGFloat = 0
 
     private var hasAnyLocalLogs: Bool {
@@ -93,9 +93,11 @@ struct PopoverView: View {
     }
 
     private func timelineContent(now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header(now: now)
-            cardStack(now: now)
+        let rows = store.glances(now: now)
+        let outdated = rows.filter(\.stale).count
+        return VStack(alignment: .leading, spacing: 0) {
+            header(now: now, outdated: outdated)
+            cardStack(rows, now: now)
             if hasAnyLocalLogs {
                 Divider()
                 usageSection
@@ -104,18 +106,18 @@ struct PopoverView: View {
         }
     }
 
-    private func header(now: Date) -> some View {
+    private func header(now: Date, outdated: Int) -> some View {
         HStack(spacing: 8) {
             Text("UsageBar")
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: 16, weight: .bold))
             if store.isScanning {
                 ProgressView()
                     .controlSize(.mini)
             }
             Spacer(minLength: 4)
-            Text("Updated \(Format.relative(store.lastUpdatedAt ?? store.snapshot.scannedAt, now: now))")
-                .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
+            Text(outdated > 0 ? "\(outdated) outdated" : "Updated \(Format.relative(store.lastUpdatedAt ?? store.snapshot.scannedAt, now: now))")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .help("Last refresh · \(store.snapshot.fileCount) log files")
             Button {
@@ -162,83 +164,43 @@ struct PopoverView: View {
         .padding(.bottom, 9)
     }
 
-    private func shouldShowQuotaProvider(_ kind: ProviderKind) -> Bool {
-        let quota = store.snapshot.quotas[kind]
-        if quota?.hasWindows == true { return true }
-        if (store.snapshot.activities[kind]?.sourceFiles ?? 0) > 0 { return true }
-
-        switch kind {
-        case .claude:
-            guard let error = quota?.error, !error.isEmpty else { return false }
-            return error.localizedCaseInsensitiveContains("re-connect")
-                || error.localizedCaseInsensitiveContains("expired")
-                || error.localizedCaseInsensitiveContains("rate limited")
-                || error.localizedCaseInsensitiveContains("rejected")
-                || error.localizedCaseInsensitiveContains("http")
-        case .codex:
-            guard let error = quota?.error, !error.isEmpty else { return false }
-            return error.localizedCaseInsensitiveContains("expired")
-                || error.localizedCaseInsensitiveContains("rate limited")
-                || error.localizedCaseInsensitiveContains("rejected")
-                || error.localizedCaseInsensitiveContains("http")
-        case .gemini:
-            return store.hasKey(.gemini)
-                || (quota?.error?.localizedCaseInsensitiveContains("expired") == true)
-        case .minimax:
-            return store.hasKey(.minimax)
-        case .deepseek:
-            return false
-        }
-    }
-
-    private var shouldShowDeepSeek: Bool {
-        if store.hasKey(.deepseek) { return true }
-        if (store.snapshot.activities[.deepseek]?.sourceFiles ?? 0) > 0 { return true }
-        guard let balance = store.balances[.deepseek] else { return false }
-        return balance.error != "Add key in Settings" || balance.isAvailable
-    }
-
-    private func cardStack(now: Date) -> some View {
-        let totals = store.totals(for: period)
-        let visibleQuotaKinds = [ProviderKind.claude, .codex, .gemini, .minimax].filter {
-            shouldShowQuotaProvider($0)
-        }
-        let showDeepSeek = shouldShowDeepSeek
-
-        return VStack(alignment: .leading, spacing: 8) {
-            if visibleQuotaKinds.isEmpty && !showDeepSeek {
-                emptyStateCard
-            } else {
-                ForEach(visibleQuotaKinds) { kind in
-                    QuotaCardView(
-                        kind: kind,
-                        quota: store.snapshot.quotas[kind],
-                        pulse: store.modelPulses[kind],
-                        detail: totals.first { $0.kind == kind },
-                        period: period,
-                        symbol: store.currencySymbol,
-                        now: now,
-                        isExpanded: expanded.contains(kind),
-                        hasLocalLogs: store.snapshot.activities[kind]?.sourceFiles ?? 0 > 0,
-                        openSettings: providersAction,
-                        closePopover: closePopover,
-                        reconnectGemini: { store.connectGeminiFromChrome() },
-                        toggle: { toggle(kind) }
-                    )
+    @ViewBuilder
+    private func cardStack(_ rows: [Glance], now: Date) -> some View {
+        if rows.isEmpty {
+            emptyStateCard.padding(12)
+        } else {
+            GlanceBanner(rows: rows).padding(.horizontal, 10).padding(.bottom, 5)
+            ForEach(rows) { row in
+                let kind = row.id
+                let pulse = store.pulse(for: kind, now: now)
+                if kind != rows.first?.id { Divider().padding(.leading, 14) }
+                ProviderRow(row: row, expanded: expanded == kind) {
+                    expanded = expanded == kind ? nil : kind
                 }
-                if showDeepSeek {
-                    BalanceCardView(
-                        balance: store.balances[.deepseek],
-                        pulse: store.modelPulses[.deepseek],
-                        burn: store.burn,
-                        openSettings: providersAction,
-                        closePopover: closePopover
-                    )
+                if expanded == kind {
+                    VStack(alignment: .leading, spacing: 9) {
+                        if let pulse {
+                            HStack {
+                                LoboPulseDot(pulse: pulse, onOpen: closePopover)
+                                Text(pulse.verdict).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        if kind == .deepseek {
+                            BalanceCardView(balance: store.balances[kind], burn: row.stale ? nil : store.burn,
+                                            openSettings: providersAction)
+                        } else {
+                            QuotaCardView(kind: kind, quota: store.snapshot.quotas[kind],
+                                          detail: store.totals(for: period).first { $0.kind == kind },
+                                          period: period, symbol: store.currencySymbol, now: now,
+                                          hasLocalLogs: store.snapshot.activities[kind]?.sourceFiles ?? 0 > 0,
+                                          openSettings: providersAction,
+                                          reconnectGemini: { store.connectGeminiFromChrome() })
+                        }
+                    }
+                    .padding(.leading, 54).padding(.trailing, 16).padding(.bottom, 14)
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, hasAnyLocalLogs || store.lastError != nil ? 10 : 12)
     }
 
     private var emptyStateCard: some View {
@@ -317,12 +279,80 @@ struct PopoverView: View {
         }
     }
 
-    private func toggle(_ kind: ProviderKind) {
-        if expanded.contains(kind) {
-            expanded.remove(kind)
-        } else {
-            expanded.insert(kind)
+}
+
+private struct GlanceBanner: View {
+    let rows: [Glance]
+
+    private var message: (String, String, String, Color) {
+        if let row = rows.priority {
+            if let alert = row.alert {
+                let alternative = rows.filter(\.canSuggest).max { ($0.left ?? 0) < ($1.left ?? 0) }
+                let hint = alternative.map { ". \($0.id.displayName) has \($0.value)." } ?? ""
+                return (alert, row.subtitle + hint, "exclamationmark.circle", row.left == 0 ? .red : .orange)
+            }
+            return ("\(row.id.displayName) needs a refresh", row.subtitle, "clock", .blue)
         }
+        if rows.contains(where: { $0.value == "—" }) {
+            return ("Checking usage…", "Waiting for provider readings.", "clock", .blue)
+        }
+        if let row = rows.first(where: \.degraded) {
+            return ("\(row.id.displayName) performance issues", "Your usage limits look fine.", "waveform", .orange)
+        }
+        return ("You’re on track", "No low balances or quota warnings.", "checkmark.circle", .green)
+    }
+
+    var body: some View {
+        let (title, detail, icon, tint) = message
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: icon).font(.system(size: 16, weight: .medium)).foregroundStyle(tint)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 14, weight: .semibold))
+                Text(detail).font(.system(size: 12)).foregroundStyle(.primary.opacity(0.8))
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+private struct ProviderRow: View {
+    let row: Glance
+    let expanded: Bool
+    let toggle: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 10) {
+                Image(systemName: ProviderTheme.symbol(for: row.id))
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(ProviderTheme.color(for: row.id))
+                    .frame(width: 31, height: 31)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 9))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(row.id.displayName).font(.system(size: 14, weight: .semibold))
+                    if row.stale || row.alert != nil || row.performance == nil {
+                        Text(row.subtitle).foregroundStyle(.secondary)
+                    }
+                    if let performance = row.performance { Text(performance).foregroundStyle(.orange) }
+                }.font(.system(size: 12))
+                Spacer(minLength: 0)
+                Text(row.value).font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                    .foregroundStyle(row.stale ? Color.secondary : row.alert == nil ? Color.primary : row.left == 0 ? .red : .orange)
+                    .fixedSize()
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(expanded ? 90 : 0)).accessibilityHidden(true)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 11)
+            .background(Color.primary.opacity(hovering || expanded ? 0.045 : 0))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
     }
 }
 
@@ -350,82 +380,26 @@ private struct ProviderCardContainer<Content: View>: View {
     }
 }
 
-private struct ProviderCardHeader<Trailing: View>: View {
-    let kind: ProviderKind
-    let badge: String?
-    @ViewBuilder let trailing: () -> Trailing
-
-    var body: some View {
-        HStack(spacing: 7) {
-            ZStack {
-                Circle().fill(ProviderTheme.color(for: kind).opacity(0.18))
-                Text(ProviderTheme.initial(for: kind))
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(ProviderTheme.color(for: kind))
-            }
-            .frame(width: 20, height: 20)
-
-            Text(kind.displayName)
-                .font(.system(size: 13, weight: .semibold))
-
-            if let badge {
-                Text(badge.uppercased())
-                    .font(.system(size: 8.5, weight: .bold))
-                    .lineLimit(1)
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(ProviderTheme.color(for: kind).opacity(0.15)))
-                    .foregroundStyle(ProviderTheme.color(for: kind))
-            }
-
-            Spacer(minLength: 4)
-            trailing()
-        }
-    }
-}
-
 struct QuotaCardView: View {
     let kind: ProviderKind
     let quota: PlanQuota?
-    let pulse: ModelPulseReading?
     let detail: ProviderTotals?
     let period: Period
     let symbol: String
     let now: Date
-    let isExpanded: Bool
     let hasLocalLogs: Bool
     let openSettings: () -> Void
-    var closePopover: () -> Void = {}
     let reconnectGemini: () -> Void
-    let toggle: () -> Void
-
-    private var isLimitReached: Bool {
-        guard let quota, !quota.windows.isEmpty else { return false }
-        return quota.windows.contains { $0.leftPercent <= 0.5 }
-    }
 
     private var isGeminiExpired: Bool {
         kind == .gemini && (quota?.error?.localizedCaseInsensitiveContains("expired") == true)
     }
 
     var body: some View {
-        ProviderCardContainer(isLimitReached: isLimitReached) {
-            ProviderCardHeader(
-                kind: kind,
-                badge: PlanQuota.sanitizedBadgeName(quota?.planName)
-            ) {
-                HStack(spacing: 6) {
-                    if let quota, quota.hasWindows, !quota.isLive {
-                        Text("cached")
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    if let pulse {
-                        LoboPulseDot(pulse: pulse, onOpen: closePopover)
-                    }
-                }
+        VStack(alignment: .leading, spacing: 8) {
+            if let badge = PlanQuota.sanitizedBadgeName(quota?.planName) {
+                Text(badge.uppercased()).font(.caption.bold()).foregroundStyle(.secondary)
             }
-
             if isGeminiExpired {
                 inlineFixRow(message: "Session expired", buttonTitle: "Reconnect", action: reconnectGemini)
             } else if let quota, !quota.windows.isEmpty {
@@ -459,8 +433,8 @@ struct QuotaCardView: View {
             if hasLocalLogs {
                 VStack(alignment: .leading, spacing: 5) {
                     Divider().opacity(0.45)
-                    localLine
-                    if isExpanded { breakdown }
+                    Text(localText).font(.caption).foregroundStyle(.secondary)
+                    breakdown
                 }
                 .padding(.top, 1)
             }
@@ -499,11 +473,11 @@ struct QuotaCardView: View {
     private func windowRow(_ window: QuotaWindow) -> some View {
         let color = ProviderTheme.severity(window.leftPercent)
         let fraction = max(0.0, min(1.0, window.leftPercent / 100.0))
-        let isEmpty = window.leftPercent <= 0.5
+        let isEmpty = window.leftPercent == 0
         let labelText = isEmpty ? "\(window.displayLabel) · Limit reached" : window.displayLabel
         let resetText: String? = window.resetsAt.map { reset in
             let cd = Countdown.short(until: reset, now: now)
-            return cd == "due" ? "Resetting now" : "Resets in \(cd)"
+            return cd == "due" ? "Reset due · awaiting refresh" : "Resets in \(cd)"
         }
 
         return VStack(alignment: .leading, spacing: 4) {
@@ -522,7 +496,7 @@ struct QuotaCardView: View {
                     Capsule().fill(Color.primary.opacity(0.09))
                     Capsule()
                         .fill(color)
-                        .frame(width: max(4, geo.size.width * fraction))
+                        .frame(width: geo.size.width * fraction)
                 }
             }
             .frame(height: 5)
@@ -534,27 +508,6 @@ struct QuotaCardView: View {
                     .help(window.resetsAt?.formatted(date: .abbreviated, time: .shortened) ?? "")
             }
         }
-    }
-
-    private var localLine: some View {
-        Button(action: toggle) {
-            HStack(spacing: 6) {
-                Text(localText)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
-            }
-            .padding(.vertical, 2)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!hasLocalLogs)
     }
 
     private var localText: String {
@@ -632,24 +585,15 @@ struct QuotaCardView: View {
 
 struct BalanceCardView: View {
     let balance: BalanceReading?
-    let pulse: ModelPulseReading?
     let burn: BurnEstimate?
     let openSettings: () -> Void
-    var closePopover: () -> Void = {}
-
     private var isDepleted: Bool {
         guard let balance, balance.error == nil else { return false }
         return balance.total <= 0.01
     }
 
     var body: some View {
-        ProviderCardContainer(isLimitReached: isDepleted) {
-            ProviderCardHeader(kind: .deepseek, badge: "PREPAID") {
-                if let pulse {
-                    LoboPulseDot(pulse: pulse, onOpen: closePopover)
-                }
-            }
-
+        VStack(alignment: .leading, spacing: 8) {
             if let balance, balance.error == nil || balance.error == "Add key in Settings" {
                 HStack(spacing: 8) {
                     Text("Balance")

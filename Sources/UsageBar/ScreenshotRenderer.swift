@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UsageBarCore
 
 /// Renders the popover and settings UIs with sample data onto neutral
 /// backdrops for README screenshots and visual QA.
@@ -36,6 +37,8 @@ enum ScreenshotRenderer {
         let popoverCases: [(String, NSAppearance, () -> UsageStore)] = [
             ("popover-light.png", aqua, { UsageStore.sample() }),
             ("popover-dark.png", darkAqua, { UsageStore.sample() }),
+            ("popover-low.png", aqua, { UsageStore.sample(low: true) }),
+            ("popover-stale.png", darkAqua, { UsageStore.sample(stale: true) }),
             ("popover-empty-dark.png", darkAqua, { UsageStore.sampleEmpty() }),
         ]
 
@@ -48,6 +51,9 @@ enum ScreenshotRenderer {
                 continue
             }
         }
+
+        guard let expanded = composePopoverScene(store: .sample(low: true), appearance: aqua, expanded: .claude),
+              writePNG(expanded, to: dirURL.appendingPathComponent("popover-expanded.png").path) else { return false }
 
         let settingsCases: [(String, NSAppearance, SettingsTab)] = [
             ("settings-general-dark.png", darkAqua, .general),
@@ -70,9 +76,9 @@ enum ScreenshotRenderer {
         return allOK
     }
 
-    private static func composePopoverScene(store: UsageStore, appearance: NSAppearance) -> CGImage? {
+    private static func composePopoverScene(store: UsageStore, appearance: NSAppearance, expanded: ProviderKind? = nil) -> CGImage? {
         guard let popover = renderHost(
-            PopoverView(store: store, openSettings: {}),
+            PopoverView(store: store, openSettings: {}, expanded: expanded),
             width: popoverWidth,
             initialHeight: 200,
             minHeight: 1,

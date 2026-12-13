@@ -13,11 +13,11 @@ UsageBar sits quietly in the top-right corner of your Mac and shows your remaini
 ## What It Actually Does
 
 1. **Shows how much usage you have left before you hit a wall.**
-   See your remaining 5-hour and weekly limits (and exact countdowns until reset) for every AI you use, all in one tiny dropdown.
+   Click a row for all limits and reset times. At 20% remaining or less, UsageBar compares live readings 10–60 minutes apart. It only predicts exhaustion before reset and within twice the observed interval. Outdated readings are labeled and excluded from forecasts.
 2. **Tells you if an AI is acting "nerfed" for everyone else right now.**
-   Next to each provider is a small **green / yellow / red dot**. That comes from [IsItLobotomized](https://isitlobotomized.automadic.ai) — our free live status checker that watches official outage pages and Reddit chatter to spot when Claude, ChatGPT, Gemini, or DeepSeek is having a rough day. Hover over the dot for a quick summary, or click it to see what people are reporting.
+   Mixed or poor performance reports appear separately from your own usage. Expand a provider and click its status indicator for reports from [IsItLobotomized](https://isitlobotomized.automadic.ai).
 3. **Tracks your local usage and estimated spend.**
-   If you use Claude Code or Codex on your Mac, click the usage line on a Claude or Codex card to see how many tokens you used today (or this week/month) and what it roughly costs.
+   Expand Claude or Codex to see local tokens and estimated costs. Change the period in the footer.
 4. **Watches your DeepSeek balance.**
    Shows how much prepaid credit you have left and roughly how many days it will last at your current pace.
 

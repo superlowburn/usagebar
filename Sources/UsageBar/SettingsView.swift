@@ -179,7 +179,9 @@ struct SettingsView: View {
                     description: "Automatically uses your active Codex CLI sign-in.",
                     status: codexPill
                 )
-                geminiRow
+                TimelineView(.periodic(from: .now, by: 15)) { context in
+                    geminiRow(now: context.date)
+                }
                 KeyField(kind: .minimax, store: store, savedNote: $savedNote)
                 KeyField(kind: .deepseek, store: store, savedNote: $savedNote)
             } footer: {
@@ -213,22 +215,29 @@ struct SettingsView: View {
         .padding(.vertical, 2)
     }
 
-    private var geminiRow: some View {
-        let pill = geminiPill
-        let isConnectedOrSaved = store.hasKey(.gemini) || store.snapshot.quotas[.gemini]?.hasWindows == true || isGeminiExpired
-        let actionTitle = isConnectedOrSaved ? "Reconnect" : "Connect from Chrome"
+    private func geminiRow(now: Date) -> some View {
+        let quota = store.snapshot.quotas[.gemini]
+        let connection = geminiConnection(now: now)
+        let pill = geminiPill(connection)
 
         return VStack(alignment: .leading, spacing: 8) {
             ProviderHeaderRow(kind: .gemini, statusText: pill.text, statusTone: pill.tone)
 
             HStack(spacing: 8) {
-                if pill.tone == .connected {
-                    Button(actionTitle) {
-                        store.connectGeminiFromChrome()
+                switch connection {
+                case .connected:
+                    Label("Last synced \(Format.relative(quota?.fetchedAt, now: now))", systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                case .stale, .unverified:
+                    Button("Retry") { store.refresh(reason: "manual") }
+                        .disabled(store.isScanning || store.isConnectingGemini)
+                    if let quota, quota.hasWindows {
+                        Text("Last synced \(Format.relative(quota.fetchedAt, now: now))")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    .disabled(store.isConnectingGemini)
-                } else {
-                    Button(actionTitle) {
+                case .expired, .disconnected:
+                    Button(connection == .expired ? "Reconnect" : "Connect from Chrome") {
                         store.connectGeminiFromChrome()
                     }
                     .buttonStyle(.borderedProminent)
@@ -246,10 +255,10 @@ struct SettingsView: View {
                     .font(.callout)
             }
 
-            if let status = store.geminiConnectStatus {
+            if store.isConnectingGemini, let status = store.geminiConnectStatus {
                 Text(status)
                     .font(.caption)
-                    .foregroundStyle(store.isConnectingGemini ? Color.secondary : Color.green)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -277,8 +286,12 @@ struct SettingsView: View {
                 }
             }
 
-            DisclosureGroup("Manual setup") {
+            DisclosureGroup(connection == .disconnected || connection == .expired ? "Manual setup" : "Manage") {
                 VStack(alignment: .leading, spacing: 8) {
+                    if connection == .connected || connection == .stale || connection == .unverified {
+                        Button("Reconnect from Chrome") { store.connectGeminiFromChrome() }
+                            .disabled(store.isConnectingGemini)
+                    }
                     Text("Copy any request from antigravity.google.com/remote as cURL in Chrome DevTools, then click Use Copied Request.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -325,11 +338,11 @@ struct SettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    if isGeminiEnterpriseConnected {
+                    if store.hasGeminiOAuth {
                         LabeledContent("Enterprise CLI") {
-                            Text("Connected")
+                            Text("Credentials found")
                                 .font(.caption)
-                                .foregroundStyle(.green)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -434,25 +447,19 @@ struct SettingsView: View {
         return ("Not detected", .neutral)
     }
 
-    private var isGeminiExpired: Bool {
-        store.snapshot.quotas[.gemini]?.error?.localizedCaseInsensitiveContains("expired") == true
+    private func geminiConnection(now: Date) -> GeminiConnection {
+        GeminiConnection(quota: store.snapshot.quotas[.gemini], saved: store.hasKey(.gemini) || store.hasGeminiOAuth,
+                         now: now, maxAge: store.quotaMaxAge)
     }
 
-    private var geminiPill: (text: String, tone: StatusPill.Tone) {
-        if isGeminiExpired {
-            return ("Expired", .warning)
+    private func geminiPill(_ connection: GeminiConnection) -> (text: String, tone: StatusPill.Tone) {
+        switch connection {
+        case .connected: return ("Connected", .connected)
+        case .expired: return ("Expired", .warning)
+        case .disconnected: return ("Not connected", .neutral)
+        case .stale: return ("Outdated", .warning)
+        case .unverified: return store.isScanning ? ("Checking…", .neutral) : ("Not verified", .warning)
         }
-        if store.snapshot.quotas[.gemini]?.hasWindows == true || isGeminiEnterpriseConnected || store.hasKey(.gemini) {
-            return ("Connected", .connected)
-        }
-        return ("Not connected", .neutral)
-    }
-
-    private var isGeminiEnterpriseConnected: Bool {
-        guard store.hasGeminiOAuth else { return false }
-        let error = store.snapshot.quotas[.gemini]?.error
-        return error?.localizedCaseInsensitiveContains("retired") != true
-            && error?.localizedCaseInsensitiveContains("enterprise") != true
     }
 
     private var claudeDiagnostic: String {
@@ -472,12 +479,10 @@ struct SettingsView: View {
     }
 
     private var geminiDiagnostic: String {
-        guard let quota = store.snapshot.quotas[.gemini] else {
-            return (store.hasKey(.gemini) || isGeminiEnterpriseConnected)
-                ? (store.isScanning ? "Checking…" : "No reading")
-                : "Not connected"
+        let connection = geminiConnection(now: Date())
+        guard connection == .connected, let quota = store.snapshot.quotas[.gemini] else {
+            return store.snapshot.quotas[.gemini]?.error ?? geminiPill(connection).text
         }
-        if quota.windows.isEmpty { return quota.error ?? "Not connected" }
         return "Live\(quota.planName.map { " (\($0))" } ?? "") · \(Format.relative(quota.fetchedAt))"
     }
 

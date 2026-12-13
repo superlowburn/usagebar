@@ -51,7 +51,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusItem()
         setupPopover()
 
-        store.$snapshot
+        Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+            .sink { [weak self] _ in self?.updateStatusItem() }
+            .store(in: &cancellables)
+        store.$snapshot.combineLatest(store.$modelPulses)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.updateStatusItem() }
             .store(in: &cancellables)
@@ -237,14 +240,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController = hosting
     }
 
-    private func statusText() -> (String, NSColor) {
+    private func statusText(_ rows: [Glance]) -> (String, NSColor) {
         switch store.settings.labelMode {
         case .icon:
             return ("", .labelColor)
+        case .alerts:
+            if let row = rows.priority {
+                return (row.id.displayName + (row.stale ? " ?" : " " + row.value.replacingOccurrences(of: " left", with: "")), .labelColor)
+            }
+            return ("", .labelColor)
         case .quota:
-            let text = store.menuBarText
-            guard let left = store.tightestLeft else { return (text, .labelColor) }
-            return (text, Self.color(for: left))
+            let text = rows.filter { $0.id.isSubscription }.map { row in
+                let tag = row.id == .codex ? "X" : String(row.id.displayName.prefix(1))
+                return tag + " " + (row.stale ? "?" : row.value.replacingOccurrences(of: " left", with: ""))
+            }.joined(separator: " · ")
+            let color = rows.compactMap(\.left).min().map(Self.color(for:)) ?? .labelColor
+            return (text.isEmpty ? "—" : text, color)
         case .tokens:
             return ("\(Format.tokens(store.todayTokens)) tok", .labelColor)
         case .cost:
@@ -260,7 +271,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func updateStatusItem() {
         guard let button = statusItem?.button else { return }
-        let (text, color) = statusText()
+        let rows = store.glances(now: Date())
+        let (text, color) = statusText(rows)
         if text.isEmpty {
             button.attributedTitle = NSAttributedString(string: "")
             button.title = ""
@@ -272,14 +284,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .foregroundColor: color
             ])
         }
-        button.toolTip = store.tooltip
-        if let left = store.tightestLeft {
-            button.appearsDisabled = false
-            button.alphaValue = left <= 5 ? 0.95 : 1
-        } else {
-            button.appearsDisabled = false
-            button.alphaValue = 1
-        }
+        button.toolTip = rows.isEmpty ? "UsageBar" : rows.map {
+            "\($0.id.displayName): \($0.value) · \($0.subtitle)"
+        }.joined(separator: "\n")
     }
 
     @objc private func statusItemClicked() {
