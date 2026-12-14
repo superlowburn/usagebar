@@ -235,6 +235,14 @@ public struct BalanceReading: Codable, Sendable {
     }
 
     public var symbol: String { currency.uppercased() == "USD" ? "$" : currency.uppercased() + " " }
+    public var isLastReading: Bool { error?.hasSuffix(" — showing last reading") == true }
+
+    public func preservingLastReading(_ previous: BalanceReading?) -> BalanceReading {
+        guard let error, var previous, previous.error == nil || previous.isLastReading else { return self }
+        previous.error = error + " — showing last reading"
+        previous.isAvailable = false
+        return previous
+    }
 }
 
 public struct BurnEstimate: Sendable {

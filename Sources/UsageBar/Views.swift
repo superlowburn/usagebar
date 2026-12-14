@@ -80,9 +80,6 @@ struct PopoverView: View {
     private var measuredContent: some View {
         TimelineView(.periodic(from: .now, by: 15)) { context in
             timelineContent(now: context.date)
-                .task(id: context.date) {
-                    store.refreshIfResetPassed(now: context.date)
-                }
         }
         .fixedSize(horizontal: false, vertical: true)
         .background(
@@ -291,7 +288,7 @@ private struct GlanceBanner: View {
                 let hint = alternative.map { ". \($0.id.displayName) has \($0.value)." } ?? ""
                 return (alert, row.subtitle + hint, "exclamationmark.circle", row.left == 0 ? .red : .orange)
             }
-            return ("\(row.id.displayName) needs a refresh", row.subtitle, "clock", .blue)
+            return ("\(row.id.displayName) stats are out of date", row.subtitle, "clock", .blue)
         }
         if rows.contains(where: { $0.value == "—" }) {
             return ("Checking usage…", "Waiting for provider readings.", "clock", .blue)
@@ -594,7 +591,7 @@ struct BalanceCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let balance, balance.error == nil || balance.error == "Add key in Settings" {
+            if let balance, balance.error == nil || balance.error == "Add key in Settings" || balance.isLastReading {
                 HStack(spacing: 8) {
                     Text("Balance")
                         .font(.system(size: 11))

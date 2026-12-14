@@ -46,6 +46,8 @@ Requires **macOS 14 (Sonoma) or newer**.
 
 Anything you don't use just stays out of your way.
 
+UsageBar checks quota resets even with the menu closed. After a temporary network or server failure it retries the affected provider after 30 seconds, then 2 minutes, before returning to normal polling. Rate limits pause that provider for 15 minutes. Last known readings stay marked as stale until a fresh result arrives.
+
 ---
 
 ## Privacy

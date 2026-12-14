@@ -64,6 +64,10 @@ public struct Glance: Identifiable {
             guard balance.error == nil else {
                 stale = true
                 subtitle = "Balance unavailable"
+                if balance.isLastReading {
+                    value = String(format: "%@%.2f", balance.symbol, balance.total)
+                    subtitle = "Last known · " + Format.relative(balance.fetchedAt, now: now)
+                }
                 return
             }
             value = String(format: "%@%.2f", balance.symbol, balance.total)

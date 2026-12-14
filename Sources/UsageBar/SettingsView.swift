@@ -230,8 +230,12 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.green)
                 case .stale, .unverified:
-                    Button("Retry") { store.refresh(reason: "manual") }
-                        .disabled(store.isScanning || store.isConnectingGemini)
+                    if let status = store.retryStatus(.gemini, now: now) {
+                        Label(status, systemImage: "clock").font(.caption)
+                    } else {
+                        Button("Retry") { store.refresh(reason: "manual") }
+                            .disabled(store.isScanning || store.isConnectingGemini)
+                    }
                     if let quota, quota.hasWindows {
                         Text("Last synced \(Format.relative(quota.fetchedAt, now: now))")
                             .font(.caption).foregroundStyle(.secondary)
