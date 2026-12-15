@@ -113,17 +113,22 @@ struct PopoverView: View {
             Text("UsageBar").font(.system(size: 14, weight: .bold))
                 .help(store.lastUpdatedAt.map { "Quota updated " + Format.relative($0, now: Date()) } ?? "Checking quota…")
             Spacer(minLength: 4)
-            if hasAnyLocalLogs {
-                Picker("View", selection: $insights) {
-                    Text("Now").tag(false)
-                    Text("Insights").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(width: 137)
+            if insights {
+                Button("Done") { insights = false }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
             }
             Menu {
                 Button("Refresh now") {
                     store.reloadPricing()
                     store.refresh(reason: "manual")
                 }.disabled(store.isScanning)
+                if hasAnyLocalLogs {
+                    Button(insights ? "Hide Spend & Tokens" : "Spend & Tokens") {
+                        insights.toggle()
+                    }
+                }
                 Divider()
                 Button("Customize picks…") {
                     store.selectedSettingsTab = .picks
