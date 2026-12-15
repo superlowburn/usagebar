@@ -111,6 +111,7 @@ struct PopoverView: View {
         HStack(spacing: 8) {
             Image(systemName: "chart.bar.fill").foregroundStyle(.secondary)
             Text("UsageBar").font(.system(size: 14, weight: .bold))
+                .help(store.lastUpdatedAt.map { "Quota updated " + Format.relative($0, now: Date()) } ?? "Checking quota…")
             Spacer(minLength: 4)
             if hasAnyLocalLogs {
                 Picker("View", selection: $insights) {

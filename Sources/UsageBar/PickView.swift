@@ -6,7 +6,6 @@ struct PickView: View {
     let rows: [Glance]
     let now: Date
     @Binding var explaining: Bool
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let ranked = store.advisor.ranked(rows, now: now)
@@ -14,7 +13,7 @@ struct PickView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
                 if let pick = ranked.first {
-                    Text(pick.prepaidAvailable ? "Use " : "Use ") + Text(pick.id.displayName).bold()
+                    Text("Use ") + Text(pick.id.displayName).bold()
                         + Text(pick.prepaidAvailable ? " (prepaid)" : " now")
                 } else {
                     Text("No clear pick").bold()
