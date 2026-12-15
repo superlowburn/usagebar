@@ -52,6 +52,7 @@ public struct Glance: Identifiable {
     public var reset: Date?
     public var windowKey: String?
     public var retrying = false
+    public var needsReconnect = false
     public var prepaidAvailable = false
     public var performance: String?
     public var degraded = false
@@ -67,6 +68,7 @@ public struct Glance: Identifiable {
             guard let balance else { return }
             guard balance.error == nil else {
                 stale = true
+                needsReconnect = Self.isAuthFailure(balance.error)
                 subtitle = "Balance unavailable"
                 if balance.isLastReading {
                     value = String(format: "%@%.2f", balance.symbol, balance.total)
@@ -93,10 +95,12 @@ public struct Glance: Identifiable {
         guard let quota else { return }
         guard let tightest = quota.tightest else {
             stale = true
+            needsReconnect = Self.isAuthFailure(quota.error)
             subtitle = "Quota unavailable · see details"
             return
         }
         stale = !quota.isCurrent(now: now, maxAge: maxAge)
+        if stale { needsReconnect = Self.isAuthFailure(quota.error) }
         var risk = stale || tightest.leftPercent == 0 ? nil : quota.risk(since: previous)
         if let date = risk?.date, date.timeIntervalSince(now) < 1 { risk = nil }
         let window = risk?.window ?? tightest
@@ -121,6 +125,13 @@ public struct Glance: Identifiable {
             alert = "\(kind.displayName) has \(value)"
         }
         canSuggest = pulse == .green && alert == nil && risk == nil && tightest.leftPercent > 20
+    }
+
+    static func isAuthFailure(_ error: String?) -> Bool {
+        guard let error, !error.isEmpty else { return false }
+        return error.localizedCaseInsensitiveContains("expired")
+            || error.localizedCaseInsensitiveContains("re-connect")
+            || error.localizedCaseInsensitiveContains("key rejected")
     }
 }
 

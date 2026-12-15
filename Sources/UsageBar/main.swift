@@ -41,6 +41,7 @@ private final class EdgePanel: NSPanel {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
+    private var lastIconAttention: Bool?
     private let panel = EdgePanel(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
     private var panelScreen: NSScreen?
     private var contentHeight: CGFloat = 490
@@ -92,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         store.start()
-        if store.settings.notifyRunway {
+        if store.settings.notifyRunway || store.settings.notifyDegraded {
             store.onRequestNotificationAccess?()
         }
         updateStatusItem()
@@ -219,9 +220,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.showPopover(expanding: provider)
         }
         self.notifier = notifier
-        store.onQuotaRefresh = { [weak self] rows, now in
-            guard let self, self.store.settings.notifyRunway else { return }
-            self.notifier?.evaluate(rows: rows, advisor: self.store.advisor, now: now)
+        store.onAlertsCheck = { [weak self] rows, pulses, active, checkRunway, checkDegraded, now in
+            guard let self else { return }
+            self.notifier?.evaluate(
+                rows: rows,
+                pulses: pulses,
+                active: active,
+                advisor: self.store.advisor,
+                checkRunway: checkRunway,
+                checkDegraded: checkDegraded,
+                now: now
+            )
         }
         store.onRequestNotificationAccess = { [weak self] in
             self?.notifier?.requestAuthorizationIfNeeded { [weak self] denied in
@@ -307,6 +316,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func updateStatusItem() {
         guard let button = statusItem?.button else { return }
         let rows = store.glances(now: Date())
+        let needsAttention = rows.contains(where: \.needsReconnect)
+        if lastIconAttention != needsAttention {
+            button.image = MenuBarIcon.image(attention: needsAttention)
+            lastIconAttention = needsAttention
+        }
         let (text, color) = statusText(rows)
         if text.isEmpty {
             button.attributedTitle = NSAttributedString(string: "")

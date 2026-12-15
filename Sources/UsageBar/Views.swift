@@ -316,6 +316,8 @@ private struct ProviderRow: View {
                     }
                     if let deadline = row.deadline, let reset = row.reset, row.left != 0 {
                         Text("At this pace, out in " + Countdown.short(until: deadline, now: now) + " · " + Countdown.short(until: reset, now: deadline) + " early").foregroundStyle(.orange)
+                    } else if row.needsReconnect {
+                        Text(row.subtitle).foregroundStyle(.orange)
                     } else if row.left.map({ $0 > 25 }) != true || row.alert != nil || row.stale {
                         // Reset times matter only when a limit is getting tight; the row tooltip keeps them.
                         Text(row.subtitle).foregroundStyle(.secondary)

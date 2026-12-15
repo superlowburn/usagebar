@@ -60,11 +60,33 @@ final class RunwayNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    func evaluate(rows: [Glance], advisor: Advisor, now: Date = Date()) {
+    func evaluate(
+        rows: [Glance],
+        pulses: [ProviderKind: ModelPulseReading],
+        active: Set<ProviderKind>,
+        advisor: Advisor,
+        checkRunway: Bool,
+        checkDegraded: Bool,
+        now: Date = Date()
+    ) {
         guard isBundledApp else { return }
-        let alerts = tracker.alerts(for: rows, advisor: advisor, now: now)
-        guard !alerts.isEmpty else { return }
-        saveTracker()
+        let before = tracker
+        var alerts: [RunwayAlert] = []
+        if checkRunway {
+            alerts.append(contentsOf: tracker.alerts(for: rows, advisor: advisor, now: now))
+        }
+        if checkDegraded {
+            alerts.append(contentsOf: tracker.degradedAlerts(
+                for: rows,
+                pulses: pulses,
+                active: active,
+                advisor: advisor,
+                now: now
+            ))
+        }
+        if tracker != before {
+            saveTracker()
+        }
         for alert in alerts {
             post(alert)
         }

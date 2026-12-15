@@ -29,6 +29,7 @@ final class AppSettings: ObservableObject {
     @AppStorage("autoCheckUpdates") var autoCheckUpdates: Bool = true
     @AppStorage("autoInstallUpdates") var autoInstallUpdates: Bool = false
     @AppStorage("notifyRunway") var notifyRunway: Bool = true
+    @AppStorage("notifyDegraded") var notifyDegraded: Bool = true
 
     enum LabelMode: String, CaseIterable, Identifiable {
         case alerts
@@ -96,7 +97,7 @@ final class UsageStore: ObservableObject {
     @Published var notificationsDenied = false
 
     let settings = AppSettings()
-    var onQuotaRefresh: ((_ rows: [Glance], _ now: Date) -> Void)?
+    var onAlertsCheck: ((_ rows: [Glance], _ pulses: [ProviderKind: ModelPulseReading], _ active: Set<ProviderKind>, _ checkRunway: Bool, _ checkDegraded: Bool, _ now: Date) -> Void)?
     var onRequestNotificationAccess: (() -> Void)?
     var onCheckNotificationStatus: (() -> Void)?
     private let isSample: Bool
@@ -424,9 +425,14 @@ final class UsageStore: ObservableObject {
                 self.lastError = report.error
                 self.isScanning = false
                 self.scheduleProviderRefresh()
-                if !self.isSample && self.settings.notifyRunway && !fetchedQuotas.isEmpty {
-                    let checkNow = Date()
-                    self.onQuotaRefresh?(self.glances(now: checkNow), checkNow)
+                if !self.isSample && !fetchedQuotas.isEmpty {
+                    let checkRunway = self.settings.notifyRunway
+                    let checkDegraded = self.settings.notifyDegraded && !self.modelPulses.isEmpty
+                    if checkRunway || checkDegraded {
+                        let checkNow = Date()
+                        let pulses = self.livePulses(now: checkNow)
+                        self.onAlertsCheck?(self.glances(now: checkNow), pulses, self.activeProviders(now: checkNow), checkRunway, checkDegraded, checkNow)
+                    }
                 }
                 NSLog("UsageBar: refreshed (\(reason)) in \(String(format: "%.2f", report.duration))s")
                 if self.geminiSessionChanged {
@@ -453,6 +459,10 @@ final class UsageStore: ObservableObject {
                     LoboPulseCache.save(fetchedPulses)
                     self.lastPulseFetch = Date()
                     self.modelPulses = fetchedPulses
+                    if !self.isSample && self.settings.notifyDegraded {
+                        let checkNow = Date()
+                        self.onAlertsCheck?(self.glances(now: checkNow), fetchedPulses, self.activeProviders(now: checkNow), false, true, checkNow)
+                    }
                 }
             }
         }
@@ -524,6 +534,39 @@ final class UsageStore: ObservableObject {
         return modelPulses[kind]
     }
 
+    private func livePulses(now: Date) -> [ProviderKind: ModelPulseReading] {
+        guard isSample || now.timeIntervalSince(lastPulseFetch ?? .distantPast) < 600 else { return [:] }
+        return modelPulses
+    }
+
+    func activeProviders(now: Date) -> Set<ProviderKind> {
+        var active = Set<ProviderKind>()
+        if let favorite = advisor.favorite, !advisor.onBreak(favorite, now: now) {
+            active.insert(favorite)
+        }
+        for (kind, activity) in snapshot.activities {
+            if let last = activity.lastRecordAt,
+               now.timeIntervalSince(last) <= 3600,
+               !advisor.onBreak(kind, now: now) {
+                active.insert(kind)
+            }
+        }
+        for (kind, quota) in snapshot.quotas where quota.isLive && quota.hasWindows && !advisor.onBreak(kind, now: now) {
+            guard let history = quotaHistory[kind], !history.isEmpty else { continue }
+            let dropped = history.contains { old in
+                guard old.isLive, quota.fetchedAt.timeIntervalSince(old.fetchedAt) <= 3600 else { return false }
+                return quota.windows.contains { win in
+                    guard let prev = old.windows.first(where: { $0.id == win.id && $0.scope == win.scope && $0.resetsAt == win.resetsAt }) else {
+                        return false
+                    }
+                    return prev.leftPercent > win.leftPercent
+                }
+            }
+            if dropped { active.insert(kind) }
+        }
+        return active
+    }
+
     var quotaMaxAge: TimeInterval { TimeInterval(max(2, settings.refreshMinutes) * 60 + 60) }
 
     func retryStatus(_ kind: ProviderKind, now: Date) -> String? {
@@ -542,7 +585,12 @@ final class UsageStore: ObservableObject {
                           now: now, maxAge: quotaMaxAge)
             if row.stale, let status = retryStatus(kind, now: now) {
                 row.retrying = true
+                row.needsReconnect = false
                 row.subtitle = row.value == "—" ? status : "Last known · " + status
+            } else if row.needsReconnect {
+                row.subtitle = kind == .gemini ? "Session expired"
+                    : (kind == .minimax || kind == .deepseek) ? "Key rejected"
+                    : "Needs sign-in"
             }
             return row
         }

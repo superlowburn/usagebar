@@ -56,7 +56,7 @@ struct SettingsView: View {
 
     private var idealHeightForTab: CGFloat {
         switch store.selectedSettingsTab {
-        case .general: return 545
+        case .general: return 575
         case .picks: return 590
         case .providers: return 495
         case .advanced: return 590
@@ -104,17 +104,27 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.menu)
 
+                Toggle("Notify when quota is almost out", isOn: Binding(
+                    get: { store.settings.notifyRunway },
+                    set: { newValue in
+                        store.settings.notifyRunway = newValue
+                        if newValue {
+                            store.onRequestNotificationAccess?()
+                        }
+                    }
+                ))
+
                 VStack(alignment: .leading, spacing: 4) {
-                    Toggle("Notify before quota runs out", isOn: Binding(
-                        get: { store.settings.notifyRunway },
+                    Toggle("Notify when an active AI is degraded", isOn: Binding(
+                        get: { store.settings.notifyDegraded },
                         set: { newValue in
-                            store.settings.notifyRunway = newValue
+                            store.settings.notifyDegraded = newValue
                             if newValue {
                                 store.onRequestNotificationAccess?()
                             }
                         }
                     ))
-                    if store.settings.notifyRunway && store.notificationsDenied {
+                    if (store.settings.notifyRunway || store.settings.notifyDegraded) && store.notificationsDenied {
                         HStack(spacing: 8) {
                             Text("Notifications are turned off in System Settings.")
                                 .font(.caption)
