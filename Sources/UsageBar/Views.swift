@@ -164,21 +164,7 @@ struct PopoverView: View {
         if rows.isEmpty {
             emptyStateCard.padding(12)
         } else {
-            if !insights {
-                HStack {
-                    Button {
-                        NSWorkspace.shared.open(LoboPulseClient.siteURL)
-                        closePopover()
-                    } label: {
-                        Label("IsItLobotomized ↗", systemImage: "waveform.path.ecg")
-                            .font(.caption.bold())
-                    }.buttonStyle(.plain).help("Provider-wide performance reports, not individual model benchmarks")
-                    Spacer()
-                    if let updated = store.lastUpdatedAt {
-                        Text("Quota updated " + Format.relative(updated, now: now)).font(.caption)
-                    }
-                }.foregroundStyle(.secondary).padding(.horizontal, 16).padding(.top, 12)
-            }
+            Spacer().frame(height: 6)
             ForEach(rows) { row in
                 let kind = row.id
                 let pulse = store.pulse(for: kind, now: now)
@@ -316,14 +302,16 @@ private struct ProviderRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
                         Text(row.id.displayName).font(.system(size: 13, weight: .semibold))
-                        if row.id != .minimax {
+                        // Only a warning earns space; "Looking solid" on every row is noise.
+                        if row.id != .minimax, let status = pulse?.signalStatus, status != .green {
                             PulseBadge(pulse: pulse, checking: checking)
                         }
                         if paused { Label("On break", systemImage: "pause.fill").font(.caption2).foregroundStyle(.secondary) }
                     }
                     if let deadline = row.deadline, let reset = row.reset, row.left != 0 {
                         Text("At this pace, out in " + Countdown.short(until: deadline, now: now) + " · " + Countdown.short(until: reset, now: deadline) + " early").foregroundStyle(.orange)
-                    } else {
+                    } else if row.left.map({ $0 > 25 }) != true || row.alert != nil || row.stale {
+                        // Reset times matter only when a limit is getting tight; the row tooltip keeps them.
                         Text(row.subtitle).foregroundStyle(.secondary)
                     }
                 }.font(.system(size: 12))
@@ -333,18 +321,19 @@ private struct ProviderRow: View {
                     .foregroundStyle(row.stale ? Color.secondary : row.alert == nil ? Color.primary : row.left == 0 ? .red : .orange)
                     .fixedSize()
                     if let left = row.left {
-                        CapacityTicks(left: left, color: left <= 20 ? ProviderTheme.severity(left) : ProviderTheme.color(for: row.id))
+                        CapacityTicks(left: left, color: left <= 20 ? ProviderTheme.severity(left) : Color.primary.opacity(0.45))
                     }
                 }
                 Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
                     .rotationEffect(.degrees(expanded ? 90 : 0)).accessibilityHidden(true)
             }
-            .padding(.horizontal, 14).padding(.vertical, 11)
+            .padding(.horizontal, 14).padding(.vertical, 9)
             .background(Color.primary.opacity(hovering || expanded ? 0.045 : 0))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .help(row.subtitle)
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
     }
 }
