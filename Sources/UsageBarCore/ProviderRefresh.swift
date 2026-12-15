@@ -31,7 +31,8 @@ public struct ProviderRefresh {
         attempts[kind] != nil || limited.contains(kind) ? deadlines[kind] : nil
     }
 
-    public mutating func record(_ kind: ProviderKind, error: String?, reset: Date? = nil, now: Date) {
+    public mutating func record(_ kind: ProviderKind, error: String?, reset: Date? = nil, now: Date, maintainSession: Bool = false) {
+        let renewGemini = kind == .gemini && maintainSession
         deadlines[kind] = nil
         limited.remove(kind)
         let prior = attempts.removeValue(forKey: kind) ?? 0
@@ -42,7 +43,12 @@ public struct ProviderRefresh {
                 return
             }
             let transient = ["HTTP 0", "HTTP 408", "HTTP 5", "Network unavailable", "Could not reach", "Could not read Gemini usage", "refresh request failed"]
-            guard transient.contains(where: error.contains) else { return }
+            guard transient.contains(where: error.contains) || (renewGemini && error == GeminiWebClient.expiredSession) else { return }
+        } else if renewGemini {
+            let renewal = now.addingTimeInterval(GeminiWebClient.proactiveRotateInterval)
+            let nextReset = reset?.addingTimeInterval(5) ?? .distantFuture
+            deadlines[kind] = nextReset > now ? min(renewal, nextReset) : renewal
+            return
         } else if let reset {
             let deadline = reset.addingTimeInterval(5)
             if deadline > now {

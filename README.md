@@ -19,7 +19,7 @@ In **Settings → Picks**, set a first choice, model and reasoning effort for ea
 1. **Shows how much usage you have left before you hit a wall.**
    Click a row for all limits and reset times. At 20% remaining or less, UsageBar compares live readings 10–60 minutes apart. It only predicts exhaustion before reset and within twice the observed interval. Outdated readings are labeled and excluded from forecasts.
 2. **Tells you if an AI is acting "nerfed" for everyone else right now.**
-   Mixed or poor performance reports appear separately from your own usage. Expand a provider and click its status indicator for reports from [IsItLobotomized](https://isitlobotomized.automadic.ai).
+   [IsItLobotomized](https://isitlobotomized.automadic.ai) verdicts appear beside provider names. Expand a row for the report. Codex shares a signal with ChatGPT; these are not individual model benchmarks. Missing reports do not count against a provider.
 3. **Tracks your local usage and estimated spend.**
    Open **Insights** when local logs are available. Select a period and expand Claude or Codex for tokens and estimated costs by model.
 4. **Watches your DeepSeek balance.**
@@ -45,7 +45,7 @@ Requires **macOS 14 (Sonoma) or newer**.
 
 - **Claude:** Works automatically if you're signed into Claude Code on your Mac.
 - **ChatGPT / Codex:** Works automatically if you're signed into Codex on your Mac.
-- **Gemini** *(optional)*: Open **Settings → Gemini** and click **Connect from Chrome**.
+- **Gemini** *(optional)*: In **Settings → Providers → Gemini**, use **Manual setup** without Full Disk Access, or **Connect from Chrome** for a one-time import. UsageBar renews the saved session in the background and checks it after wake. If renewal fails, it retries after 30 seconds and 2 minutes without reading Chrome. A revoked Google session still requires a new sign-in.
 - **DeepSeek / MiniMax** *(optional)*: Open **Settings → API keys** and paste your key.
 
 Anything you don't use just stays out of your way.

@@ -99,7 +99,7 @@ final class UsageStore: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var lastQuotaFetch: Date?
     private var lastPulseFetch: Date?
-    private var isFetchingPulse = false
+    @Published private(set) var isFetchingPulse = false
     private var lastUpdateCheck: Date?
     private var providerRefresh = ProviderRefresh()
     private var providerTimer: Timer?
@@ -142,6 +142,13 @@ final class UsageStore: ObservableObject {
 
     func start() {
         refreshConfiguredKeys()
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, self.hasKey(.gemini) else { return }
+                self.refresh(reason: "gemini-wake")
+            }
+            .store(in: &cancellables)
         scheduleTimer()
         refresh(reason: "launch")
         if settings.autoCheckUpdates {
@@ -282,9 +289,9 @@ final class UsageStore: ObservableObject {
         // inside the cooldown reuse the last reading. Manual and credential-change
         // refreshes bypass the 120s cooldown while still respecting 429 backoff.
         let now = Date()
-        let cooldown = reason == "provider-due" || (!forceQuota && now.timeIntervalSince(lastQuotaFetch ?? .distantPast) < 120)
+        let cooldown = reason == "provider-due" || reason == "gemini-wake" || (!forceQuota && now.timeIntervalSince(lastQuotaFetch ?? .distantPast) < 120)
         var requested = cooldown ? providerRefresh.due(at: now) : Set(ProviderKind.allCases)
-        if geminiSessionChanged { requested.insert(.gemini) }
+        if geminiSessionChanged || reason == "gemini-wake" { requested.insert(.gemini) }
         let targets = requested.filter { !providerRefresh.rateLimited($0, at: now) }
         let existingQuotas = snapshot.quotas
         let existingBalances = balances
@@ -334,7 +341,12 @@ final class UsageStore: ObservableObject {
                         continue
                     }
                     let reset = fresh.isLive ? fresh.windows.compactMap(\.resetsAt).min() : nil
-                    self.providerRefresh.record(kind, error: fresh.error, reset: reset, now: Date())
+                    self.providerRefresh.record(kind, error: fresh.error, reset: reset, now: Date(),
+                                                maintainSession: kind == .gemini && keys.contains(.gemini))
+                    if kind == .gemini && fresh.isLive && fresh.hasWindows {
+                        self.geminiConnectError = nil
+                        self.geminiNeedsPrivacyAccess = false
+                    }
                     let newerReading = fresh.fetchedAt > (existingQuotas[kind]?.fetchedAt ?? .distantPast)
                     if fresh.hasWindows && (fresh.isLive || newerReading || existingQuotas[kind]?.isLive != true) {
                         var history = self.quotaHistory[kind, default: []]
@@ -430,8 +442,8 @@ final class UsageStore: ObservableObject {
                 self.isFetchingPulse = false
                 if !fetchedPulses.isEmpty {
                     LoboPulseCache.save(fetchedPulses)
-                    self.modelPulses = fetchedPulses
                     self.lastPulseFetch = Date()
+                    self.modelPulses = fetchedPulses
                 }
             }
         }
@@ -517,7 +529,7 @@ final class UsageStore: ObservableObject {
             let quota = snapshot.quotas[kind]
             let previous = quotaHistory[kind]?.last { (quota?.fetchedAt.timeIntervalSince($0.fetchedAt) ?? 0) >= 600 }
             var row = Glance(kind: kind, quota: quota, previous: previous,
-                          balance: balances[kind], burn: burn, pulse: pulse(for: kind, now: now)?.status,
+                          balance: balances[kind], burn: burn, pulse: pulse(for: kind, now: now)?.signalStatus,
                           now: now, maxAge: quotaMaxAge)
             if row.stale, let status = retryStatus(kind, now: now) {
                 row.retrying = true

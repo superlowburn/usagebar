@@ -62,9 +62,9 @@ public enum ProviderKeys {
         // any existing item so we never overwrite a valid credential with a truncated value.
         guard command.utf8.count <= 4000 else { return false }
 
-        // Replace any legacy item (e.g. one created with a stale ad-hoc ACL) so
-        // the Keychain entry is cleanly owned by /usr/bin/security.
-        _ = Shell.run("/usr/bin/security", ["delete-generic-password", "-s", kind.service])
+        if kind != .gemini {
+            _ = Shell.run("/usr/bin/security", ["delete-generic-password", "-s", kind.service])
+        }
 
         let result = Shell.run("/usr/bin/security", ["-i"], stdin: Data(command.utf8))
         return result.status == 0

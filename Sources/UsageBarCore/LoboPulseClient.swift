@@ -13,6 +13,16 @@ public struct ModelPulseReading: Codable, Sendable, Equatable {
     public let summary: String
     public let crowdVotes1h: Int
     public let baselineRatio: Double?
+    public let stale: Bool?
+
+    private var missing: Bool { verdict.isEmpty || verdict.lowercased() == "no signal" }
+
+    public var signalStatus: Status? { stale == true || missing ? nil : status }
+
+    public var displayVerdict: String {
+        if missing { return "No signal" }
+        return stale == true ? verdict + " · stale" : verdict
+    }
 
     public init(
         provider: ProviderKind,
@@ -20,7 +30,8 @@ public struct ModelPulseReading: Codable, Sendable, Equatable {
         verdict: String,
         summary: String,
         crowdVotes1h: Int = 0,
-        baselineRatio: Double? = nil
+        baselineRatio: Double? = nil,
+        stale: Bool = false
     ) {
         self.provider = provider
         self.status = status
@@ -28,6 +39,7 @@ public struct ModelPulseReading: Codable, Sendable, Equatable {
         self.summary = summary
         self.crowdVotes1h = crowdVotes1h
         self.baselineRatio = baselineRatio
+        self.stale = stale
     }
 
     public var tooltip: String {
@@ -61,6 +73,7 @@ public enum LoboPulseClient {
         let summary: String
         let crowdVotes1h: Int?
         let baselineRatio: Double?
+        let stale: Bool?
     }
 
     public static func mapProvider(_ modelId: String) -> ProviderKind? {
@@ -87,13 +100,14 @@ public enum LoboPulseClient {
                 verdict: item.verdict,
                 summary: item.summary,
                 crowdVotes1h: item.crowdVotes1h ?? 0,
-                baselineRatio: item.baselineRatio
+                baselineRatio: item.baselineRatio,
+                stale: item.stale ?? false
             )
         }
         return out
     }
 
-    public static func fetch(url: URL = endpoint, timeout: TimeInterval = 20) async -> [ProviderKind: ModelPulseReading] {
+    public static func fetch(url: URL = endpoint, timeout: TimeInterval = 65) async -> [ProviderKind: ModelPulseReading] {
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("UsageBar/1.0 (+https://isitlobotomized.automadic.ai)", forHTTPHeaderField: "User-Agent")

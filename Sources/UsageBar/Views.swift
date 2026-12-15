@@ -166,10 +166,16 @@ struct PopoverView: View {
         } else {
             if !insights {
                 HStack {
-                    Text("CAPACITY").font(.caption.bold()).tracking(1)
+                    Button {
+                        NSWorkspace.shared.open(LoboPulseClient.siteURL)
+                        closePopover()
+                    } label: {
+                        Label("IsItLobotomized ↗", systemImage: "waveform.path.ecg")
+                            .font(.caption.bold())
+                    }.buttonStyle(.plain).help("Provider-wide performance reports, not individual model benchmarks")
                     Spacer()
                     if let updated = store.lastUpdatedAt {
-                        Text("Updated " + Format.relative(updated, now: now)).font(.caption)
+                        Text("Quota updated " + Format.relative(updated, now: now)).font(.caption)
                     }
                 }.foregroundStyle(.secondary).padding(.horizontal, 16).padding(.top, 12)
             }
@@ -177,7 +183,7 @@ struct PopoverView: View {
                 let kind = row.id
                 let pulse = store.pulse(for: kind, now: now)
                 if kind != rows.first?.id { Divider().padding(.leading, 14) }
-                ProviderRow(row: row, now: now, expanded: expanded == kind, paused: store.advisor.onBreak(kind, now: now)) {
+                ProviderRow(row: row, pulse: pulse, checking: store.isFetchingPulse, now: now, expanded: expanded == kind, paused: store.advisor.onBreak(kind, now: now)) {
                     expanded = expanded == kind ? nil : kind
                 }
                 if expanded == kind {
@@ -186,10 +192,11 @@ struct PopoverView: View {
                             BreakButton(store: store, kind: kind, now: now)
                         }
                         if let pulse {
-                            HStack {
-                                LoboPulseDot(pulse: pulse, onOpen: closePopover)
-                                Text(pulse.verdict).font(.caption).foregroundStyle(.secondary)
-                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Link("IsItLobotomized · " + (kind == .codex ? "ChatGPT & Codex" : kind.displayName) + " ↗", destination: LoboPulseClient.siteURL)
+                                    .fontWeight(.semibold)
+                                Text(pulse.summary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }.font(.caption).help(pulse.tooltip)
                         }
                         if kind == .deepseek {
                             BalanceCardView(balance: store.balances[kind], burn: row.stale ? nil : store.burn,
@@ -200,7 +207,7 @@ struct PopoverView: View {
                                           period: period, symbol: store.currencySymbol, now: now,
                                           hasLocalLogs: insights && store.snapshot.activities[kind]?.sourceFiles ?? 0 > 0,
                                           openSettings: providersAction,
-                                          reconnectGemini: { store.connectGeminiFromChrome() })
+                                          geminiRetry: store.retryStatus(.gemini, now: now))
                         }
                     }
                     .padding(.leading, 54).padding(.trailing, 16).padding(.bottom, 14)
@@ -289,6 +296,8 @@ struct PopoverView: View {
 
 private struct ProviderRow: View {
     let row: Glance
+    let pulse: ModelPulseReading?
+    let checking: Bool
     let now: Date
     let expanded: Bool
     let paused: Bool
@@ -307,6 +316,9 @@ private struct ProviderRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
                         Text(row.id.displayName).font(.system(size: 13, weight: .semibold))
+                        if row.id != .minimax {
+                            PulseBadge(pulse: pulse, checking: checking)
+                        }
                         if paused { Label("On break", systemImage: "pause.fill").font(.caption2).foregroundStyle(.secondary) }
                     }
                     if let deadline = row.deadline, let reset = row.reset, row.left != 0 {
@@ -314,7 +326,6 @@ private struct ProviderRow: View {
                     } else {
                         Text(row.subtitle).foregroundStyle(.secondary)
                     }
-                    if let performance = row.performance, !row.stale { Text(performance).foregroundStyle(.orange) }
                 }.font(.system(size: 12))
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 4) {
@@ -371,7 +382,7 @@ struct QuotaCardView: View {
     let now: Date
     let hasLocalLogs: Bool
     let openSettings: () -> Void
-    let reconnectGemini: () -> Void
+    let geminiRetry: String?
 
     private var isGeminiExpired: Bool {
         kind == .gemini && (quota?.error?.localizedCaseInsensitiveContains("expired") == true)
@@ -383,7 +394,11 @@ struct QuotaCardView: View {
                 Text(badge.uppercased()).font(.caption.bold()).foregroundStyle(.secondary)
             }
             if isGeminiExpired {
-                inlineFixRow(message: "Session expired", buttonTitle: "Reconnect", action: reconnectGemini)
+                if let geminiRetry {
+                    Label(geminiRetry, systemImage: "arrow.clockwise").font(.caption)
+                } else {
+                    inlineFixRow(message: "Session expired", buttonTitle: "Settings", action: openSettings)
+                }
             } else if let quota, !quota.windows.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(quota.windows) { window in
@@ -633,58 +648,27 @@ struct BalanceCardView: View {
     }
 }
 
-struct LoboPulseDot: View {
-    let pulse: ModelPulseReading
-    var onOpen: () -> Void = {}
+private struct PulseBadge: View {
+    let pulse: ModelPulseReading?
+    let checking: Bool
 
-    private var dotColor: Color {
-        switch pulse.status {
+    private var tint: Color {
+        switch pulse?.signalStatus {
         case .green: return .green
         case .yellow: return .orange
         case .red: return .red
-        }
-    }
-
-    private var label: String {
-        switch pulse.status {
-        case .green: return "Solid"
-        case .yellow: return "Mixed"
-        case .red: return "Rough day"
+        case nil: return .secondary
         }
     }
 
     var body: some View {
-        Button {
-            NSWorkspace.shared.open(LoboPulseClient.siteURL)
-            onOpen()
-        } label: {
-            if pulse.status == .green {
-                ZStack {
-                    Circle()
-                        .fill(dotColor.opacity(0.18))
-                        .frame(width: 13, height: 13)
-                    Circle()
-                        .fill(dotColor)
-                        .frame(width: 7, height: 7)
-                }
-                .frame(width: 18, height: 18)
-                .contentShape(Circle())
-            } else {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(dotColor)
-                        .frame(width: 6, height: 6)
-                    Text(label)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(dotColor)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(dotColor.opacity(0.14)))
-            }
+        HStack(spacing: 4) {
+            Circle().fill(tint).frame(width: 6, height: 6)
+            Text(pulse?.displayVerdict ?? (checking ? "Checking…" : "Unavailable"))
+                .font(.system(size: 10, weight: .semibold)).lineLimit(1)
         }
-        .buttonStyle(.plain)
-        .help(pulse.tooltip)
-        .accessibilityLabel("\(pulse.provider.displayName) status: \(label), \(pulse.verdict)")
+        .padding(.horizontal, 7).padding(.vertical, 2)
+        .background(tint.opacity(0.12), in: Capsule())
+        .help(pulse?.summary ?? "Waiting for IsItLobotomized reports")
     }
 }

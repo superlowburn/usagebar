@@ -54,6 +54,31 @@ final class ProviderRefreshTests: XCTestCase {
         XCTAssertNil(schedule.next)
     }
 
+    func testSavedGeminiSessionRenewsBeforeWeeklyResetAndRecovers() {
+        var schedule = ProviderRefresh()
+        let reset = now.addingTimeInterval(86400)
+        schedule.record(.gemini, error: nil, reset: reset, now: now, maintainSession: true)
+        XCTAssertEqual(schedule.next, now.addingTimeInterval(480))
+        XCTAssertNil(schedule.retryDate(.gemini))
+        for seconds in [0.0, 30] {
+            schedule.record(.gemini, error: GeminiWebClient.expiredSession, now: now.addingTimeInterval(seconds), maintainSession: true)
+            XCTAssertEqual(schedule.retryDate(.gemini), now.addingTimeInterval(seconds == 0 ? 30 : 150))
+        }
+        schedule.record(.gemini, error: nil, reset: now.addingTimeInterval(200), now: now.addingTimeInterval(150), maintainSession: true)
+        XCTAssertNil(schedule.retryDate(.gemini))
+        XCTAssertEqual(schedule.next, now.addingTimeInterval(205))
+    }
+
+    func testGeminiRecoveryStopsAndRespectsRateLimits() {
+        var schedule = ProviderRefresh()
+        for seconds in [0.0, 30, 150] {
+            schedule.record(.gemini, error: GeminiWebClient.expiredSession, now: now.addingTimeInterval(seconds), maintainSession: true)
+        }
+        XCTAssertNil(schedule.next)
+        schedule.record(.gemini, error: "HTTP 429", now: now, maintainSession: true)
+        XCTAssertEqual(schedule.next, now.addingTimeInterval(900))
+    }
+
     func testRateLimitAndResetWakeWithoutAnOpenMenu() {
         var schedule = ProviderRefresh()
         schedule.record(.minimax, error: "HTTP 429", now: now)

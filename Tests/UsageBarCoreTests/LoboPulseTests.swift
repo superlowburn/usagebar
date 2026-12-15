@@ -2,6 +2,22 @@ import XCTest
 @testable import UsageBarCore
 
 final class LoboPulseTests: XCTestCase {
+    func testMissingReportsAreNotPerformanceWarnings() throws {
+        let readings = try LoboPulseClient.decode(Data("""
+        {"models":[
+            {"id":"claude","status":"yellow","verdict":"No signal","summary":"No posts"},
+            {"id":"chatgpt","status":"red","verdict":"Rough day","summary":"Old reports","stale":true},
+            {"id":"gemini","status":"yellow","verdict":"Hit or miss","summary":"Mixed"}
+        ]}
+        """.utf8))
+        XCTAssertEqual(readings.count, 3)
+        XCTAssertNil(readings[.claude]?.signalStatus)
+        XCTAssertNil(readings[.codex]?.signalStatus)
+        XCTAssertEqual(readings[.codex]?.displayVerdict, "Rough day · stale")
+        XCTAssertEqual(readings[.claude]?.displayVerdict, "No signal")
+        XCTAssertEqual(readings[.gemini]?.signalStatus, .yellow)
+    }
+
     func testDecodesAllFourModels() throws {
         let json = """
         {

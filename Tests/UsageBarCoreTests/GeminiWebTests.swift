@@ -191,6 +191,36 @@ final class GeminiWebTests: XCTestCase {
         XCTAssertEqual(box.saved, [rotated])
     }
 
+    func testServerRenewalWorksWhenSeparateRotationFails() async {
+        let original = "__Secure-1PSID=test"
+        let renewed = original + "; __Secure-1PSIDTS=new"
+        let result = await GeminiWebClient.fetch(
+            cookieHeader: original,
+            onCookiesUpdated: { XCTAssertEqual($0, renewed) },
+            execute: { session in
+                let expired = session == original
+                let windows = expired ? [] : [QuotaWindow(id: "weekly", label: "Weekly", usedPercent: 10, windowSeconds: nil, resetsAt: nil)]
+                let quota = PlanQuota(provider: .gemini, planName: nil, windows: windows, source: expired ? .unavailable : .live)
+                return GeminiWebClient.QueryAttempt(quota: quota, needsRotation: expired, updatedCookies: expired ? renewed : nil)
+            },
+            rotate: { _ in nil }
+        )
+        XCTAssertTrue(result.hasWindows)
+    }
+
+    func testRejectedRenewalDoesNotReplaceSavedSession() async {
+        let result = await GeminiWebClient.fetch(
+            cookieHeader: "__Secure-1PSID=test",
+            onCookiesUpdated: { _ in XCTFail("Unverified renewal persisted") },
+            execute: { _ in
+                let quota = PlanQuota(provider: .gemini, planName: nil, windows: [], source: .unavailable, error: GeminiWebClient.expiredSession)
+                return GeminiWebClient.QueryAttempt(quota: quota, needsRotation: true, updatedCookies: nil)
+            },
+            rotate: { $0 + "; __Secure-1PSIDTS=rejected" }
+        )
+        XCTAssertEqual(result.error, GeminiWebClient.expiredSession)
+    }
+
     func testExtractsPSIDTSFromSetCookieResponseHeader() throws {
         let url = GeminiWebClient.rotateCookiesURL
         let response = try XCTUnwrap(HTTPURLResponse(

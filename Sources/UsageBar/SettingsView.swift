@@ -314,8 +314,15 @@ struct SettingsView: View {
                         Text("Last synced \(Format.relative(quota.fetchedAt, now: now))")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                case .expired, .disconnected:
-                    Button(connection == .expired ? "Reconnect" : "Connect from Chrome") {
+                case .expired:
+                    if let status = store.retryStatus(.gemini, now: now) {
+                        Label(status, systemImage: "arrow.clockwise").font(.caption)
+                    } else {
+                        Button("Retry saved session") { store.refresh(reason: "manual") }
+                            .disabled(store.isScanning)
+                    }
+                case .disconnected:
+                    Button("Connect from Chrome") {
                         store.connectGeminiFromChrome()
                     }
                     .buttonStyle(.borderedProminent)
@@ -333,6 +340,10 @@ struct SettingsView: View {
                     .font(.callout)
             }
 
+            if connection == .expired && store.retryStatus(.gemini, now: now) == nil {
+                Text("If Google signed you out, use Manual setup to replace the session without Full Disk Access.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if store.isConnectingGemini, let status = store.geminiConnectStatus {
                 Text(status)
                     .font(.caption)
@@ -366,7 +377,7 @@ struct SettingsView: View {
 
             DisclosureGroup(connection == .disconnected || connection == .expired ? "Manual setup" : "Manage") {
                 VStack(alignment: .leading, spacing: 8) {
-                    if connection == .connected || connection == .stale || connection == .unverified {
+                    if connection != .disconnected {
                         Button("Reconnect from Chrome") { store.connectGeminiFromChrome() }
                             .disabled(store.isConnectingGemini)
                     }
@@ -533,7 +544,7 @@ struct SettingsView: View {
     private func geminiPill(_ connection: GeminiConnection) -> (text: String, tone: StatusPill.Tone) {
         switch connection {
         case .connected: return ("Connected", .connected)
-        case .expired: return ("Expired", .warning)
+        case .expired: return store.retryStatus(.gemini, now: Date()) != nil ? ("Reconnecting…", .neutral) : ("Expired", .warning)
         case .disconnected: return ("Not connected", .neutral)
         case .stale: return ("Outdated", .warning)
         case .unverified: return store.isScanning ? ("Checking…", .neutral) : ("Not verified", .warning)

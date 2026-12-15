@@ -10,7 +10,7 @@ public enum GeminiWebClient {
     private static let antigravityOrigin = "https://antigravity.google.com"
     private static let antigravityAPIKey = "AIzaSyCUicsvglkMf8CM2MPlGjopIcIxu3VJEDU"
     private static let antigravityQuotaEndpoint = URL(string: "https://aicode.clients6.google.com/$rpc/google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/GetUserQuotaSummary")!
-    private static let proactiveRotateInterval: TimeInterval = 8 * 60
+    static let proactiveRotateInterval: TimeInterval = 8 * 60
     private static let rotationLock = NSLock()
     private static var lastProactiveRotation: Date = .distantPast
 
@@ -153,33 +153,29 @@ public enum GeminiWebClient {
         }
 
         let first = await execute(cookies)
-        if let updated = first.updatedCookies, updated != cookies {
+        if first.quota.hasWindows, let updated = first.updatedCookies, updated != cookies {
             onCookiesUpdated?(updated)
         }
         guard first.needsRotation else {
             // Proactively rotate __Secure-1PSIDTS before Google expires the short-lived cookie.
             if first.quota.hasWindows && shouldProactivelyRotate() {
                 let current = first.updatedCookies ?? cookies
-                if let rotated = await rotate(current), rotated != current {
-                    onCookiesUpdated?(rotated)
+                if let rotated = await rotate(current) {
+                    if rotated != current { onCookiesUpdated?(rotated) }
+                    markProactivelyRotated()
                 }
-                markProactivelyRotated()
             }
             return first.quota
         }
 
         let currentCookies = first.updatedCookies ?? cookies
-        guard let rotated = await rotate(currentCookies) else {
-            return first.quota
-        }
-        markProactivelyRotated()
-        if rotated != currentCookies {
-            onCookiesUpdated?(rotated)
-        }
-
-        let retried = await execute(rotated)
-        if let updated = retried.updatedCookies, updated != rotated {
-            onCookiesUpdated?(updated)
+        let renewed = await rotate(currentCookies) ?? currentCookies
+        guard renewed != cookies else { return first.quota }
+        let retried = await execute(renewed)
+        if retried.quota.hasWindows {
+            let verified = retried.updatedCookies ?? renewed
+            if verified != cookies { onCookiesUpdated?(verified) }
+            markProactivelyRotated()
         }
         return retried.quota
     }
@@ -256,6 +252,8 @@ public enum GeminiWebClient {
                 return nil
             case 401, 403:
                 return QueryAttempt(quota: unavailable(expiredSession), needsRotation: true, updatedCookies: updatedCookies)
+            case 429, 500...599:
+                return QueryAttempt(quota: unavailable("Gemini quota returned HTTP \(http.statusCode)"), needsRotation: false, updatedCookies: nil)
             default:
                 return nil
             }
