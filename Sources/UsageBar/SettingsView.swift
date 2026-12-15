@@ -16,7 +16,10 @@ struct SettingsView: View {
             tabBody
         }
         .frame(minWidth: 460, idealWidth: 490, minHeight: 400, idealHeight: idealHeightForTab)
-        .onAppear { launchAtLogin = LoginItem.isEnabled }
+        .onAppear {
+            launchAtLogin = LoginItem.isEnabled
+            store.onCheckNotificationStatus?()
+        }
     }
 
     private var headerStrip: some View {
@@ -53,7 +56,7 @@ struct SettingsView: View {
 
     private var idealHeightForTab: CGFloat {
         switch store.selectedSettingsTab {
-        case .general: return 515
+        case .general: return 545
         case .picks: return 590
         case .providers: return 495
         case .advanced: return 590
@@ -100,6 +103,31 @@ struct SettingsView: View {
                     Text("60 minutes").tag(60)
                 }
                 .pickerStyle(.menu)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Notify before quota runs out", isOn: Binding(
+                        get: { store.settings.notifyRunway },
+                        set: { newValue in
+                            store.settings.notifyRunway = newValue
+                            if newValue {
+                                store.onRequestNotificationAccess?()
+                            }
+                        }
+                    ))
+                    if store.settings.notifyRunway && store.notificationsDenied {
+                        HStack(spacing: 8) {
+                            Text("Notifications are turned off in System Settings.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("Open Settings") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .controlSize(.mini)
+                        }
+                    }
+                }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Launch UsageBar at login", isOn: Binding(

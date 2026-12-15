@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panelScreen: NSScreen?
     private var contentHeight: CGFloat = 490
     private let store = UsageStore.shared
+    private var notifier: RunwayNotifier?
     private var cancellables = Set<AnyCancellable>()
     private var dismissMonitors: [Any] = []
 
@@ -56,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupMainMenu()
         setupStatusItem()
         setupPanel()
+        setupNotifications()
 
         Timer.publish(every: 30, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in self?.updateStatusItem() }
@@ -90,6 +92,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         store.start()
+        if store.settings.notifyRunway {
+            store.onRequestNotificationAccess?()
+        }
         updateStatusItem()
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -209,7 +214,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if panel.isVisible { closePanel() }
     }
 
-    private func loadPanel(on screen: NSScreen) {
+    private func setupNotifications() {
+        let notifier = RunwayNotifier { [weak self] provider in
+            self?.showPopover(expanding: provider)
+        }
+        self.notifier = notifier
+        store.onQuotaRefresh = { [weak self] rows, now in
+            guard let self, self.store.settings.notifyRunway else { return }
+            self.notifier?.evaluate(rows: rows, advisor: self.store.advisor, now: now)
+        }
+        store.onRequestNotificationAccess = { [weak self] in
+            self?.notifier?.requestAuthorizationIfNeeded { [weak self] denied in
+                self?.store.notificationsDenied = denied
+            }
+        }
+        store.onCheckNotificationStatus = { [weak self] in
+            self?.notifier?.refreshAuthorizationStatus { [weak self] denied in
+                self?.store.notificationsDenied = denied
+            }
+        }
+    }
+
+    private func loadPanel(on screen: NSScreen, expanded: ProviderKind? = nil) {
         panelScreen = screen
         let hosting = NSHostingController(
             rootView: PopoverView(
@@ -232,7 +258,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self else { return }
                     self.contentHeight = height
                     self.layoutPanel()
-                }
+                },
+                expanded: expanded
             )
         )
         hosting.sizingOptions = []
@@ -340,11 +367,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SettingsWindow.shared.show(store: store)
     }
 
-    private func showPopover() {
-        guard !panel.isVisible, let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+    private func showPopover(expanding provider: ProviderKind? = nil) {
+        if panel.isVisible {
+            guard let provider else { return }
+            let screen = panelScreen
+                ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+                ?? NSScreen.main
+            guard let screen else { return }
+            SettingsWindow.shared.close()
+            loadPanel(on: screen, expanded: provider)
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+            return
+        }
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
         SettingsWindow.shared.close()
         store.refresh(reason: "popover-open")
-        loadPanel(on: screen)
+        loadPanel(on: screen, expanded: provider)
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         installDismissMonitors()

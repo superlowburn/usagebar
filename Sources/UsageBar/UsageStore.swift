@@ -28,6 +28,7 @@ final class AppSettings: ObservableObject {
     @AppStorage("showModelBreakdown") var showModelBreakdown: Bool = true
     @AppStorage("autoCheckUpdates") var autoCheckUpdates: Bool = true
     @AppStorage("autoInstallUpdates") var autoInstallUpdates: Bool = false
+    @AppStorage("notifyRunway") var notifyRunway: Bool = true
 
     enum LabelMode: String, CaseIterable, Identifiable {
         case alerts
@@ -92,8 +93,12 @@ final class UsageStore: ObservableObject {
     @Published private(set) var isInstallingUpdate = false
     @Published private(set) var updateStatusMessage: String?
     @Published private(set) var updateStatusIsError = false
+    @Published var notificationsDenied = false
 
     let settings = AppSettings()
+    var onQuotaRefresh: ((_ rows: [Glance], _ now: Date) -> Void)?
+    var onRequestNotificationAccess: (() -> Void)?
+    var onCheckNotificationStatus: (() -> Void)?
     private let isSample: Bool
     private var timer: Timer?
     private var cancellables = Set<AnyCancellable>()
@@ -419,6 +424,10 @@ final class UsageStore: ObservableObject {
                 self.lastError = report.error
                 self.isScanning = false
                 self.scheduleProviderRefresh()
+                if !self.isSample && self.settings.notifyRunway && !fetchedQuotas.isEmpty {
+                    let checkNow = Date()
+                    self.onQuotaRefresh?(self.glances(now: checkNow), checkNow)
+                }
                 NSLog("UsageBar: refreshed (\(reason)) in \(String(format: "%.2f", report.duration))s")
                 if self.geminiSessionChanged {
                     self.pendingForceRefreshReason = nil

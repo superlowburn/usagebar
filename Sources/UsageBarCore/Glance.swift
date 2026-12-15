@@ -50,6 +50,7 @@ public struct Glance: Identifiable {
     public var left: Double?
     public var deadline: Date?
     public var reset: Date?
+    public var windowKey: String?
     public var retrying = false
     public var prepaidAvailable = false
     public var performance: String?
@@ -107,6 +108,7 @@ public struct Glance: Identifiable {
         }
         left = percent
         reset = window.resetsAt
+        windowKey = window.scope.map { "\(window.id).\($0)" } ?? window.id
         subtitle = window.displayLabel
         if let reset = window.resetsAt { subtitle += " · resets in " + Countdown.short(until: reset, now: now) }
         if percent == 0 {
