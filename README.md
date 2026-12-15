@@ -19,7 +19,7 @@ In **Settings → Picks**, set a first choice, model and reasoning effort for ea
 1. **Shows how much usage you have left before you hit a wall.**
    Click a row for all limits and reset times. At 20% remaining or less, UsageBar compares live readings 10–60 minutes apart. It only predicts exhaustion before reset and within twice the observed interval. Outdated readings are labeled and excluded from forecasts.
 2. **Tells you if an AI is acting "nerfed" for everyone else right now.**
-   [IsItLobotomized](https://isitlobotomized.automadic.ai) verdicts appear beside provider names. Expand a row for the report. Codex shares a signal with ChatGPT; these are not individual model benchmarks. Missing reports do not count against a provider.
+   [Is It Lobotomized?](https://isitlobotomized.automadic.ai) verdicts appear beside provider names. Expand a row for the report. Codex shares a signal with ChatGPT; these are not individual model benchmarks. Missing reports do not count against a provider.
 3. **Tracks your local usage and estimated spend.**
    Open **Insights** when local logs are available. Select a period and expand Claude or Codex for tokens and estimated costs by model.
 4. **Watches your DeepSeek balance.**
