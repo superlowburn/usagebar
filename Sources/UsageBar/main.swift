@@ -34,10 +34,16 @@ final class SettingsWindow {
     }
 }
 
+private final class EdgePanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
-    private let popover = NSPopover()
+    private let panel = EdgePanel(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+    private var panelScreen: NSScreen?
+    private var contentHeight: CGFloat = 490
     private let store = UsageStore.shared
     private var cancellables = Set<AnyCancellable>()
     private var dismissMonitors: [Any] = []
@@ -49,12 +55,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         setupMainMenu()
         setupStatusItem()
-        setupPopover()
+        setupPanel()
 
         Timer.publish(every: 30, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in self?.updateStatusItem() }
             .store(in: &cancellables)
-        store.$snapshot.combineLatest(store.$modelPulses)
+        store.$snapshot.combineLatest(store.$modelPulses, store.$advisor)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.updateStatusItem() }
             .store(in: &cancellables)
@@ -106,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 guard let self else { return }
-                self.popover.performClose(nil)
+                self.closePanel()
                 SettingsWindow.shared.show(store: self.store, tab: requestedTab)
                 if connectGeminiChrome {
                     self.store.connectGeminiFromChrome()
@@ -169,75 +175,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return window.convertToScreen(frameInWindow)
     }
 
-    private func setupPopover() {
-        popover.behavior = .applicationDefined
-        popover.animates = false
-        NotificationCenter.default.addObserver(
-            forName: NSPopover.didCloseNotification,
-            object: popover,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let inside = self.buttonScreenFrame()?.contains(NSEvent.mouseLocation) ?? false
-                self.removeDismissMonitors()
-                UsageStore.appendDiagnostic("didClose insideButton=\(inside) STATE shown=0")
-            }
-        }
-
-        NotificationCenter.default.addObserver(
-            forName: NSPopover.didShowNotification,
-            object: popover,
-            queue: .main
-        ) { _ in
-            MainActor.assumeIsolated {
-                UsageStore.appendDiagnostic("didShow STATE shown=1")
-            }
-        }
-
+    private func setupPanel() {
+        panel.isMovable = false
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.transient, .fullScreenAuxiliary, .moveToActiveSpace]
+        panel.backgroundColor = .windowBackgroundColor
+        panel.hasShadow = true
         NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.popover.isShown else { return }
+                guard let self, self.panel.isVisible else { return }
                 UsageStore.appendDiagnostic("didResignActive — closing")
-                self.popover.performClose(nil)
+                self.closePanel()
             }
         }
 
-        let maxHeight = max(480, ((statusItem?.button?.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 800) - 48)
+    }
+
+    private func layoutPanel() {
+        guard let screen = panelScreen else { return }
+        let bounds = screen.visibleFrame
+        let height = min(bounds.height, ceil(contentHeight))
+        let frame = NSRect(x: bounds.maxX - 390, y: bounds.maxY - height, width: 390, height: height)
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+    }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        if panel.isVisible { closePanel() }
+    }
+
+    private func loadPanel(on screen: NSScreen) {
+        panelScreen = screen
         let hosting = NSHostingController(
             rootView: PopoverView(
                 store: store,
                 openSettings: { [weak self] in
                     guard let self else { return }
-                    self.popover.performClose(nil)
+                    self.closePanel()
                     SettingsWindow.shared.show(store: self.store)
                 },
                 openProvidersSettings: { [weak self] in
                     guard let self else { return }
-                    self.popover.performClose(nil)
+                    self.closePanel()
                     SettingsWindow.shared.show(store: self.store, tab: .providers)
                 },
                 closePopover: { [weak self] in
-                    self?.popover.performClose(nil)
+                    self?.closePanel()
                 },
-                heightLimit: maxHeight,
-                onPreferredHeight: { [weak self] h in
+                heightLimit: screen.visibleFrame.height,
+                onPreferredHeight: { [weak self] height in
                     guard let self else { return }
-                    let target = NSSize(width: 360, height: min(max(180, ceil(h)), maxHeight))
-                    if abs(self.popover.contentSize.width - target.width) > 1 ||
-                       abs(self.popover.contentSize.height - target.height) > 1 {
-                        self.popover.contentSize = target
-                    }
+                    self.contentHeight = height
+                    self.layoutPanel()
                 }
             )
         )
         hosting.sizingOptions = []
-        popover.contentSize = NSSize(width: 360, height: 240)
-        popover.contentViewController = hosting
+        panel.contentViewController = hosting
+        layoutPanel()
+    }
+
+    private func closePanel() {
+        panel.orderOut(nil)
+        removeDismissMonitors()
+        panelScreen = nil
     }
 
     private func statusText(_ rows: [Glance]) -> (String, NSColor) {
@@ -245,10 +251,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .icon:
             return ("", .labelColor)
         case .alerts:
-            if let row = rows.priority {
+            if let row = rows.filter({ !$0.retrying }).priority {
                 return (row.id.displayName + (row.stale ? " ?" : " " + row.value.replacingOccurrences(of: " left", with: "")), .labelColor)
             }
             return ("", .labelColor)
+        case .pins:
+            return (store.advisor.pinText(rows, now: Date()), .labelColor)
         case .quota:
             let text = rows.filter { $0.id.isSubscription }.map { row in
                 let tag = row.id == .codex ? "X" : String(row.id.displayName.prefix(1))
@@ -294,9 +302,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showStatusContextMenu()
             return
         }
-        if popover.isShown {
+        if panel.isVisible {
             UsageStore.appendDiagnostic("click: close (was shown)")
-            popover.performClose(nil)
+            closePanel()
         } else {
             UsageStore.appendDiagnostic("click: open (was closed)")
             showPopover()
@@ -304,8 +312,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showStatusContextMenu() {
-        if popover.isShown {
-            popover.performClose(nil)
+        if panel.isVisible {
+            closePanel()
         }
         guard let button = statusItem?.button else { return }
         let menu = NSMenu()
@@ -328,67 +336,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuOpenSettings() {
-        popover.performClose(nil)
+        closePanel()
         SettingsWindow.shared.show(store: store)
     }
 
     private func showPopover() {
-        guard let button = statusItem?.button, !popover.isShown else { return }
+        guard !panel.isVisible, let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
         SettingsWindow.shared.close()
         store.refresh(reason: "popover-open")
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        loadPanel(on: screen)
         NSApp.activate(ignoringOtherApps: true)
-        // An accessory app's popover is not key by default, so make it key and add
-        // explicit dismissal. Both are deferred to the next runloop turn: doing this
-        // inside the status button's mouse-up makes AppKit redeliver that event to the
-        // button, which would immediately toggle the popover shut again.
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.popover.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
-            self.installDismissMonitors()
-        }
-    }
-
-    private func popoverFrameContains(_ point: NSPoint) -> Bool {
-        popover.contentViewController?.view.window?.frame.contains(point) ?? false
+        panel.makeKeyAndOrderFront(nil)
+        installDismissMonitors()
     }
 
     private func installDismissMonitors() {
         removeDismissMonitors()
         let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self, self.popover.isShown else { return }
+            guard let self, self.panel.isVisible else { return }
             let point = NSEvent.mouseLocation
-            if self.popoverFrameContains(point) { return }
+            if self.panel.frame.contains(point) { return }
             // A click on the status item belongs to the button's own toggle action;
             // closing here would race it and reopen on mouse-up.
             if self.buttonScreenFrame()?.contains(point) == true { return }
             UsageStore.appendDiagnostic("outside click (global) — closing")
-            self.popover.performClose(nil)
+            self.closePanel()
         }
         let local = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
-            guard let self, self.popover.isShown else { return event }
+            guard let self, self.panel.isVisible else { return event }
             if event.type == .keyDown {
                 if event.keyCode == 53 {
                     UsageStore.appendDiagnostic("escape — closing")
-                    self.popover.performClose(nil)
+                    self.closePanel()
                     return nil
                 }
                 return event
             }
-            if let win = event.window,
+            if let win = event.window, win !== self.panel,
                win.level.rawValue >= NSWindow.Level.popUpMenu.rawValue ||
                win.className.contains("Menu") ||
                win.className.contains("Popup") {
                 return event
             }
             let point = NSEvent.mouseLocation
-            if self.popoverFrameContains(point) { return event }
+            if self.panel.frame.contains(point) { return event }
             if self.buttonScreenFrame()?.contains(point) == true {
                 // The status button's own action toggles this one.
                 return event
             }
             UsageStore.appendDiagnostic("outside click (local) — closing")
-            self.popover.performClose(nil)
+            self.closePanel()
             return event
         }
         dismissMonitors = [global, local].compactMap { $0 }
@@ -404,8 +401,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Used by the distributed-notification hook and `--show`; it is not a mouse
     /// click, so it never needs the reopen guard.
     func togglePopover() {
-        if popover.isShown {
-            popover.performClose(nil)
+        if panel.isVisible {
+            closePanel()
         } else {
             showPopover()
         }

@@ -29,7 +29,7 @@ struct SettingsView: View {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 280)
+            .frame(width: 372)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 16)
@@ -42,6 +42,8 @@ struct SettingsView: View {
         switch store.selectedSettingsTab {
         case .general:
             generalTab
+        case .picks:
+            picksTab
         case .providers:
             providersTab
         case .advanced:
@@ -52,6 +54,7 @@ struct SettingsView: View {
     private var idealHeightForTab: CGFloat {
         switch store.selectedSettingsTab {
         case .general: return 515
+        case .picks: return 590
         case .providers: return 495
         case .advanced: return 590
         }
@@ -71,10 +74,13 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.menu)
+                if store.settings.labelMode == .pins {
+                    pinEditor
+                }
             } header: {
                 Text("Menu Bar")
             } footer: {
-                Text("Show icon only, tightest quota left, or today's usage in the menu bar.")
+                Text(store.settings.labelMode == .pins ? "Only visible providers use space. X = Codex, C = Claude. Status shows warnings without numbers." : "Choose Custom pins to set the order and detail for each provider.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -165,6 +171,74 @@ struct SettingsView: View {
     }
 
     // MARK: - Providers
+
+    private var pinEditor: some View {
+        let pins = store.advisor.pins
+        let order = pins + ProviderKind.allCases.filter { !pins.contains($0) }
+        return ForEach(order) { kind in
+            HStack {
+                Toggle(kind.displayName, isOn: Binding(get: { store.advisor.pins.contains(kind) }, set: { enabled in
+                    store.advisor.pins.removeAll { $0 == kind }
+                    if enabled { store.advisor.pins.append(kind) }
+                })).toggleStyle(.checkbox)
+                Spacer()
+                if let index = pins.firstIndex(of: kind) {
+                    Picker("Detail for \(kind.displayName)", selection: Binding(get: { store.advisor.metrics[kind] ?? .left }, set: { store.advisor.metrics[kind] = $0 })) {
+                        ForEach(Advisor.Metric.allCases.filter { kind.isSubscription || $0 == .left || $0 == .signal }, id: \.self) { metric in
+                            Text(metric.rawValue).tag(metric)
+                        }
+                    }.labelsHidden().frame(width: 125)
+                    Button { store.advisor.pins.swapAt(index, index - 1) } label: { Image(systemName: "chevron.up") }
+                        .disabled(index == 0).help("Move up")
+                    Button { store.advisor.pins.swapAt(index, index + 1) } label: { Image(systemName: "chevron.down") }
+                        .disabled(index == pins.count - 1).help("Move down")
+                }
+            }
+        }
+    }
+
+    private var picksTab: some View {
+        Form {
+            Section {
+                Picker("Task", selection: $store.advisor.task) {
+                    ForEach(Advisor.Work.allCases, id: \.self) { work in Text(work.rawValue).tag(work) }
+                }.pickerStyle(.segmented).labelsHidden()
+                Picker("First choice", selection: $store.advisor.favorite) {
+                    Text("Most room").tag(ProviderKind?.none)
+                    ForEach(ProviderKind.allCases.filter(\.isSubscription)) { kind in
+                        Text(kind.displayName).tag(Optional(kind))
+                    }
+                }
+            } footer: {
+                Text("Low quota or poor reports can override your first choice. Prepaid credit comes last. UsageBar never changes your model.")
+            }
+            Section {
+                ForEach(ProviderKind.allCases) { kind in
+                    HStack {
+                        Text(kind.displayName).frame(width: 72, alignment: .leading)
+                        TextField("", text: Binding(get: { store.advisor.models[kind] ?? "" }, set: { store.advisor.models[kind] = $0 }), prompt: Text("Automatic"))
+                            .textFieldStyle(.roundedBorder).accessibilityLabel("\(kind.displayName) model")
+                        let models = store.totals(for: .month).first { $0.kind == kind }?.models ?? []
+                        if !models.isEmpty {
+                            Menu {
+                                Button("Automatic") { store.advisor.models[kind] = nil }
+                                ForEach(models) { model in
+                                    Button(model.model) { store.advisor.models[kind] = model.model }
+                                }
+                            } label: { Image(systemName: "clock.arrow.circlepath") }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 18).help("Recently used models")
+                        }
+                        Picker("Effort", selection: $store.advisor.efforts[kind]) {
+                            Text("Auto").tag(Advisor.Effort?.none)
+                            ForEach(Advisor.Effort.allCases, id: \.self) { effort in Text(effort.rawValue).tag(Optional(effort)) }
+                        }.labelsHidden().frame(width: 96)
+                    }
+                }
+            } header: { Text("Model and effort · \(store.advisor.task.rawValue)") } footer: {
+                Text("Automatic uses model names from your last 30 days of local logs. Codex effort follows the task. Enter overrides for models your plan supports.")
+            }
+        }.formStyle(.grouped)
+    }
 
     private var providersTab: some View {
         Form {

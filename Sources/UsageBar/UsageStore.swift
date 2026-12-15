@@ -5,6 +5,7 @@ import UsageBarCore
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general
+    case picks
     case providers
     case advanced
 
@@ -13,6 +14,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .general: return "General"
+        case .picks: return "Picks"
         case .providers: return "Providers"
         case .advanced: return "Advanced"
         }
@@ -31,6 +33,7 @@ final class AppSettings: ObservableObject {
         case alerts
         case icon
         case quota
+        case pins
         case tokens
         case cost
         var id: String { rawValue }
@@ -39,6 +42,7 @@ final class AppSettings: ObservableObject {
             case .alerts: return "Icon + alerts"
             case .icon: return "Icon only"
             case .quota: return "Quota left"
+            case .pins: return "Custom pins"
             case .tokens: return "Today's tokens"
             case .cost: return "Today's est. cost"
             }
@@ -76,6 +80,13 @@ final class UsageStore: ObservableObject {
     @Published private(set) var modelPulses: [ProviderKind: ModelPulseReading] = [:]
     @Published private(set) var configuredKeys: Set<ProviderKeyKind> = []
     @Published var selectedSettingsTab: SettingsTab = .general
+    @Published var advisor = Advisor() {
+        didSet {
+            if !isSample, let data = try? JSONEncoder().encode(advisor) {
+                UserDefaults.standard.set(data, forKey: "advisor")
+            }
+        }
+    }
     @Published private(set) var availableUpdate: UpdateRelease?
     @Published private(set) var isCheckingUpdates = false
     @Published private(set) var isInstallingUpdate = false
@@ -101,6 +112,10 @@ final class UsageStore: ObservableObject {
         self.isSample = !loadCaches
         self.balanceHistory = loadCaches ? BalanceHistory.load() : BalanceHistory()
         if loadCaches {
+            if let data = UserDefaults.standard.data(forKey: "advisor"),
+               let saved = try? JSONDecoder().decode(Advisor.self, from: data) {
+                advisor = saved
+            }
             let loaded = Pricing.load()
             pricing = loaded.pricing
             pricingSource = loaded.source
@@ -505,6 +520,7 @@ final class UsageStore: ObservableObject {
                           balance: balances[kind], burn: burn, pulse: pulse(for: kind, now: now)?.status,
                           now: now, maxAge: quotaMaxAge)
             if row.stale, let status = retryStatus(kind, now: now) {
+                row.retrying = true
                 row.subtitle = row.value == "—" ? status : "Last known · " + status
             }
             return row

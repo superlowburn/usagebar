@@ -6,7 +6,7 @@ import UsageBarCore
 /// backdrops for README screenshots and visual QA.
 @MainActor
 enum ScreenshotRenderer {
-    private static let popoverWidth: CGFloat = 360
+    private static let popoverWidth: CGFloat = 390
     private static let settingsWidth: CGFloat = 490
     private static let scale: CGFloat = 2
 
@@ -54,9 +54,17 @@ enum ScreenshotRenderer {
 
         guard let expanded = composePopoverScene(store: .sample(low: true), appearance: aqua, expanded: .claude),
               writePNG(expanded, to: dirURL.appendingPathComponent("popover-expanded.png").path) else { return false }
+        guard let insights = composePopoverScene(store: .sample(), appearance: darkAqua, expanded: .codex, insights: true),
+              writePNG(insights, to: dirURL.appendingPathComponent("insights.png").path) else { return false }
+        let paused = UsageStore.sample()
+        paused.advisor.paused[.codex] = Date().addingTimeInterval(3600)
+        paused.advisor.favorite = .claude
+        guard let next = composePopoverScene(store: paused, appearance: aqua),
+              writePNG(next, to: dirURL.appendingPathComponent("on-break.png").path) else { return false }
 
         let settingsCases: [(String, NSAppearance, SettingsTab)] = [
             ("settings-general-dark.png", darkAqua, .general),
+            ("settings-picks-dark.png", darkAqua, .picks),
             ("settings-providers-dark.png", darkAqua, .providers),
             ("settings-advanced-dark.png", darkAqua, .advanced),
             ("settings-providers-light.png", aqua, .providers),
@@ -76,9 +84,9 @@ enum ScreenshotRenderer {
         return allOK
     }
 
-    private static func composePopoverScene(store: UsageStore, appearance: NSAppearance, expanded: ProviderKind? = nil) -> CGImage? {
+    private static func composePopoverScene(store: UsageStore, appearance: NSAppearance, expanded: ProviderKind? = nil, insights: Bool = false) -> CGImage? {
         guard let popover = renderHost(
-            PopoverView(store: store, openSettings: {}, expanded: expanded),
+            PopoverView(store: store, openSettings: {}, expanded: expanded, insights: insights),
             width: popoverWidth,
             initialHeight: 200,
             minHeight: 1,
@@ -91,8 +99,8 @@ enum ScreenshotRenderer {
         )
         let menuBarHeight: CGFloat = 30
         let margin: CGFloat = 18
-        let canvasWidth = popoverSize.width + margin * 2
-        let canvasHeight = popoverSize.height + menuBarHeight + margin * 1.5
+        let canvasWidth = popoverSize.width + margin
+        let canvasHeight = popoverSize.height + menuBarHeight + margin
 
         guard let ctx = makeContext(width: canvasWidth, height: canvasHeight) else { return nil }
         let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -118,10 +126,9 @@ enum ScreenshotRenderer {
             ctx.draw(iconImage, in: CGRect(x: canvasWidth - 16 - 16, y: canvasHeight - menuBarHeight + 7, width: 16, height: 16))
         }
 
-        // Popover panel with a soft shadow, clipped to a rounded rectangle
         let panel = CGRect(
             x: margin,
-            y: canvasHeight - menuBarHeight - margin * 0.5 - popoverSize.height,
+            y: margin,
             width: popoverSize.width,
             height: popoverSize.height
         )
@@ -136,13 +143,10 @@ enum ScreenshotRenderer {
             color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: isDark ? 0.45 : 0.18)
         )
         ctx.setFillColor(panelFill)
-        ctx.addPath(CGPath(roundedRect: panel, cornerWidth: 12, cornerHeight: 12, transform: nil))
-        ctx.fillPath()
+        ctx.fill(panel)
         ctx.restoreGState()
 
         ctx.saveGState()
-        ctx.addPath(CGPath(roundedRect: panel, cornerWidth: 12, cornerHeight: 12, transform: nil))
-        ctx.clip()
         ctx.draw(popover, in: panel)
         ctx.restoreGState()
 
@@ -150,8 +154,7 @@ enum ScreenshotRenderer {
             ctx.saveGState()
             ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.12))
             ctx.setLineWidth(1)
-            ctx.addPath(CGPath(roundedRect: panel.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 11.5, cornerHeight: 11.5, transform: nil))
-            ctx.strokePath()
+            ctx.stroke(panel.insetBy(dx: 0.5, dy: 0.5))
             ctx.restoreGState()
         }
 

@@ -45,6 +45,8 @@ struct PopoverView: View {
     var onPreferredHeight: ((CGFloat) -> Void)? = nil
     @State private var period: Period = .today
     @State var expanded: ProviderKind? = nil
+    @State var insights = false
+    @State private var explaining = false
     @State private var measuredHeight: CGFloat = 0
 
     private var hasAnyLocalLogs: Bool {
@@ -69,7 +71,7 @@ struct PopoverView: View {
                 measuredContent
             }
         }
-        .frame(width: 360, height: targetHeight, alignment: .top)
+        .frame(width: 390, height: targetHeight, alignment: .top)
         .onPreferenceChange(ContentHeightKey.self) { height in
             guard height > 0 else { return }
             measuredHeight = height
@@ -91,45 +93,41 @@ struct PopoverView: View {
 
     private func timelineContent(now: Date) -> some View {
         let rows = store.glances(now: now)
-        let outdated = rows.filter(\.stale).count
         return VStack(alignment: .leading, spacing: 0) {
-            header(now: now, outdated: outdated)
-            cardStack(rows, now: now)
-            if hasAnyLocalLogs {
-                Divider()
+            header
+            if insights {
                 usageSection
+                Divider()
+            } else if !rows.isEmpty {
+                PickView(store: store, rows: rows, now: now, explaining: $explaining)
             }
+            cardStack(rows, now: now)
             footer
         }
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private func header(now: Date, outdated: Int) -> some View {
+    private var header: some View {
         HStack(spacing: 8) {
-            Text("UsageBar")
-                .font(.system(size: 16, weight: .bold))
-            if store.isScanning {
-                ProgressView()
-                    .controlSize(.mini)
-            }
+            Image(systemName: "chart.bar.fill").foregroundStyle(.secondary)
+            Text("UsageBar").font(.system(size: 14, weight: .bold))
             Spacer(minLength: 4)
-            Text(outdated > 0 ? "\(outdated) outdated" : "Updated \(Format.relative(store.lastUpdatedAt ?? store.snapshot.scannedAt, now: now))")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .help("Last refresh · \(store.snapshot.fileCount) log files")
-            Button {
-                store.reloadPricing()
-                store.refresh(reason: "manual")
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary.opacity(0.75))
+            if hasAnyLocalLogs {
+                Picker("View", selection: $insights) {
+                    Text("Now").tag(false)
+                    Text("Insights").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(width: 137)
             }
-            .buttonStyle(.borderless)
-            .help("Refresh now")
-            .disabled(store.isScanning)
-
             Menu {
+                Button("Refresh now") {
+                    store.reloadPricing()
+                    store.refresh(reason: "manual")
+                }.disabled(store.isScanning)
+                Divider()
+                Button("Customize picks…") {
+                    store.selectedSettingsTab = .picks
+                    openSettings()
+                }
                 Button("Settings…") { openSettings() }
                 if let release = store.availableUpdate {
                     Button("Install Update v\(release.version)…") { store.installAvailableUpdate() }
@@ -166,16 +164,27 @@ struct PopoverView: View {
         if rows.isEmpty {
             emptyStateCard.padding(12)
         } else {
-            GlanceBanner(rows: rows).padding(.horizontal, 10).padding(.bottom, 5)
+            if !insights {
+                HStack {
+                    Text("CAPACITY").font(.caption.bold()).tracking(1)
+                    Spacer()
+                    if let updated = store.lastUpdatedAt {
+                        Text("Updated " + Format.relative(updated, now: now)).font(.caption)
+                    }
+                }.foregroundStyle(.secondary).padding(.horizontal, 16).padding(.top, 12)
+            }
             ForEach(rows) { row in
                 let kind = row.id
                 let pulse = store.pulse(for: kind, now: now)
                 if kind != rows.first?.id { Divider().padding(.leading, 14) }
-                ProviderRow(row: row, expanded: expanded == kind) {
+                ProviderRow(row: row, now: now, expanded: expanded == kind, paused: store.advisor.onBreak(kind, now: now)) {
                     expanded = expanded == kind ? nil : kind
                 }
                 if expanded == kind {
                     VStack(alignment: .leading, spacing: 9) {
+                        if !insights {
+                            BreakButton(store: store, kind: kind, now: now)
+                        }
                         if let pulse {
                             HStack {
                                 LoboPulseDot(pulse: pulse, onOpen: closePopover)
@@ -187,9 +196,9 @@ struct PopoverView: View {
                                             openSettings: providersAction)
                         } else {
                             QuotaCardView(kind: kind, quota: store.snapshot.quotas[kind],
-                                          detail: store.totals(for: period).first { $0.kind == kind },
+                                          detail: insights ? store.totals(for: period).first { $0.kind == kind } : nil,
                                           period: period, symbol: store.currencySymbol, now: now,
-                                          hasLocalLogs: store.snapshot.activities[kind]?.sourceFiles ?? 0 > 0,
+                                          hasLocalLogs: insights && store.snapshot.activities[kind]?.sourceFiles ?? 0 > 0,
                                           openSettings: providersAction,
                                           reconnectGemini: { store.connectGeminiFromChrome() })
                         }
@@ -278,45 +287,11 @@ struct PopoverView: View {
 
 }
 
-private struct GlanceBanner: View {
-    let rows: [Glance]
-
-    private var message: (String, String, String, Color) {
-        if let row = rows.priority {
-            if let alert = row.alert {
-                let alternative = rows.filter(\.canSuggest).max { ($0.left ?? 0) < ($1.left ?? 0) }
-                let hint = alternative.map { ". \($0.id.displayName) has \($0.value)." } ?? ""
-                return (alert, row.subtitle + hint, "exclamationmark.circle", row.left == 0 ? .red : .orange)
-            }
-            return ("\(row.id.displayName) stats are out of date", row.subtitle, "clock", .blue)
-        }
-        if rows.contains(where: { $0.value == "—" }) {
-            return ("Checking usage…", "Waiting for provider readings.", "clock", .blue)
-        }
-        if let row = rows.first(where: \.degraded) {
-            return ("\(row.id.displayName) performance issues", "Your usage limits look fine.", "waveform", .orange)
-        }
-        return ("You’re on track", "No low balances or quota warnings.", "checkmark.circle", .green)
-    }
-
-    var body: some View {
-        let (title, detail, icon, tint) = message
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: icon).font(.system(size: 16, weight: .medium)).foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 14, weight: .semibold))
-                Text(detail).font(.system(size: 12)).foregroundStyle(.primary.opacity(0.8))
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
 private struct ProviderRow: View {
     let row: Glance
+    let now: Date
     let expanded: Bool
+    let paused: Bool
     let toggle: () -> Void
     @State private var hovering = false
 
@@ -330,16 +305,26 @@ private struct ProviderRow: View {
                     .background(.background, in: RoundedRectangle(cornerRadius: 9))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(row.id.displayName).font(.system(size: 14, weight: .semibold))
-                    if row.stale || row.alert != nil || row.performance == nil {
+                    HStack(spacing: 5) {
+                        Text(row.id.displayName).font(.system(size: 13, weight: .semibold))
+                        if paused { Label("On break", systemImage: "pause.fill").font(.caption2).foregroundStyle(.secondary) }
+                    }
+                    if let deadline = row.deadline, let reset = row.reset, row.left != 0 {
+                        Text("At this pace, out in " + Countdown.short(until: deadline, now: now) + " · " + Countdown.short(until: reset, now: deadline) + " early").foregroundStyle(.orange)
+                    } else {
                         Text(row.subtitle).foregroundStyle(.secondary)
                     }
-                    if let performance = row.performance { Text(performance).foregroundStyle(.orange) }
+                    if let performance = row.performance, !row.stale { Text(performance).foregroundStyle(.orange) }
                 }.font(.system(size: 12))
                 Spacer(minLength: 0)
-                Text(row.value).font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(row.value).font(.system(size: 13, weight: .semibold)).monospacedDigit()
                     .foregroundStyle(row.stale ? Color.secondary : row.alert == nil ? Color.primary : row.left == 0 ? .red : .orange)
                     .fixedSize()
+                    if let left = row.left {
+                        CapacityTicks(left: left, color: left <= 20 ? ProviderTheme.severity(left) : ProviderTheme.color(for: row.id))
+                    }
+                }
                 Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
                     .rotationEffect(.degrees(expanded ? 90 : 0)).accessibilityHidden(true)
             }

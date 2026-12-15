@@ -49,6 +49,9 @@ public struct Glance: Identifiable {
     public var canSuggest = false
     public var left: Double?
     public var deadline: Date?
+    public var reset: Date?
+    public var retrying = false
+    public var prepaidAvailable = false
     public var performance: String?
     public var degraded = false
 
@@ -72,6 +75,7 @@ public struct Glance: Identifiable {
             }
             value = String(format: "%@%.2f", balance.symbol, balance.total)
             stale = now.timeIntervalSince(balance.fetchedAt) > maxAge
+            prepaidAvailable = !stale && balance.isAvailable && balance.total > 0
             if stale {
                 subtitle = "Last known · " + Format.relative(balance.fetchedAt, now: now)
             } else if !balance.isAvailable || balance.total <= 0 {
@@ -102,6 +106,7 @@ public struct Glance: Identifiable {
             return
         }
         left = percent
+        reset = window.resetsAt
         subtitle = window.displayLabel
         if let reset = window.resetsAt { subtitle += " · resets in " + Countdown.short(until: reset, now: now) }
         if percent == 0 {

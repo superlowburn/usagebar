@@ -2,9 +2,9 @@
 
 **Know how much AI usage you have left — and whether your AI is acting dumb today — right from your Mac menu bar.**
 
-UsageBar sits quietly in the top-right corner of your Mac and shows your remaining limits for **Claude**, **ChatGPT / Codex**, **Gemini**, **MiniMax**, and **DeepSeek**, plus when each limit resets.
+UsageBar opens against the right edge of your Mac, below the menu bar. Choose **Quick task**, **Everyday**, or **Deep reasoning** to see a suggestion and an alternative. UsageBar never switches models or spends credits to make a recommendation.
 
-![UsageBar popover showing quota left for Claude, Codex, Gemini, MiniMax and DeepSeek](docs/usagebar.png)
+![UsageBar showing a task recommendation and remaining provider capacity](docs/usagebar.png)
 
 *Sample data shown — never real usage.*
 
@@ -12,12 +12,16 @@ UsageBar sits quietly in the top-right corner of your Mac and shows your remaini
 
 ## What It Actually Does
 
+**Now** ranks current, usable plans ahead of prepaid credit. Low quota and mixed performance reports count against a plan; poor reports, expired readings, and breaks exclude it. **Why this pick?** shows the reasons. **Getting stupid?** takes that provider out of suggestions for one hour. Expand its row to resume early.
+
+In **Settings → Picks**, set a first choice, model and reasoning effort for each task. Automatic model hints match names from your last 30 days of local logs, not a verified catalog. Codex defaults to low, medium or high effort by task. In **General → Display → Custom pins**, pick providers, order them and choose what each displays. Manual refresh is in the gear menu.
+
 1. **Shows how much usage you have left before you hit a wall.**
    Click a row for all limits and reset times. At 20% remaining or less, UsageBar compares live readings 10–60 minutes apart. It only predicts exhaustion before reset and within twice the observed interval. Outdated readings are labeled and excluded from forecasts.
 2. **Tells you if an AI is acting "nerfed" for everyone else right now.**
    Mixed or poor performance reports appear separately from your own usage. Expand a provider and click its status indicator for reports from [IsItLobotomized](https://isitlobotomized.automadic.ai).
 3. **Tracks your local usage and estimated spend.**
-   Expand Claude or Codex to see local tokens and estimated costs. Change the period in the footer.
+   Open **Insights** when local logs are available. Select a period and expand Claude or Codex for tokens and estimated costs by model.
 4. **Watches your DeepSeek balance.**
    Shows how much prepaid credit you have left and roughly how many days it will last at your current pace.
 
