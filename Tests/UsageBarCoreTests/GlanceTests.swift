@@ -97,4 +97,70 @@ final class GlanceTests: XCTestCase {
         XCTAssertEqual(row.value, "—")
         XCTAssertNil(row.alert)
     }
+
+    func testIsAuthFailureMatchesAuthErrorsAndRejectsTransientErrors() {
+        let authErrors = [
+            "No Claude Code credentials in Keychain — open Claude Code once",
+            "No Claude Code credentials found",
+            "Keychain denied access to Claude Code — click Retry or sign in again — showing last reading",
+            "No ~/.codex/auth.json — run `codex login`",
+            "Session expired — reconnect in Settings",
+            "Re-connect: open Claude Code (refresh failed)",
+            "Key rejected (HTTP 401) — M Plan key required",
+            "MiniMax API error 1004: invalid api key",
+            "Not signed in"
+        ]
+        for message in authErrors {
+            XCTAssertTrue(Glance.isAuthFailure(message), "Expected auth failure for: \(message)")
+        }
+
+        let nonAuthErrors: [String?] = [
+            nil,
+            "",
+            "Rate limited by the usage endpoint (HTTP 429)",
+            "Network unavailable",
+            "HTTP 503: service unavailable",
+            "Refresh failed — showing last reading"
+        ]
+        for message in nonAuthErrors {
+            XCTAssertFalse(Glance.isAuthFailure(message), "Unexpected auth failure for: \(String(describing: message))")
+        }
+    }
+
+    func testStaleSubscriptionPopulatesLastKnownLeftWithoutLiveState() {
+        let staleQuota = reading(94, age: 36_000, reset: 200_000)
+            .carrying(error: "Keychain denied access to Claude Code — showing last reading")
+        let row = Glance(kind: .claude, quota: staleQuota, pulse: .green, now: now, maxAge: 600)
+        XCTAssertTrue(row.stale)
+        XCTAssertTrue(row.needsReconnect)
+        XCTAssertNil(row.left)
+        XCTAssertEqual(row.lastKnownLeft ?? -1, 6.0, accuracy: 0.001)
+        XCTAssertFalse(row.canSuggest)
+        XCTAssertNil(row.alert)
+
+        let freshRow = Glance(kind: .claude, quota: reading(25), pulse: .green, now: now, maxAge: 600)
+        XCTAssertFalse(freshRow.stale)
+        XCTAssertEqual(freshRow.left ?? -1, 75.0, accuracy: 0.001)
+        XCTAssertNil(freshRow.lastKnownLeft)
+    }
+
+    func testPercentTextFormatsFractionalAndWholePercentages() {
+        XCTAssertEqual(Glance.percentText(6.0), "6%")
+        XCTAssertEqual(Glance.percentText(0.4), "<1%")
+        XCTAssertEqual(Glance.percentText(0), "0%")
+        XCTAssertEqual(Glance.percentText(100), "100%")
+    }
+
+    func testDisplayErrorStripsLastReadingSuffixAndHandlesEmpty() {
+        XCTAssertNil(Glance.displayError(nil))
+        XCTAssertNil(Glance.displayError(""))
+        XCTAssertEqual(
+            Glance.displayError("Keychain denied access to Claude Code — showing last reading"),
+            "Keychain denied access to Claude Code"
+        )
+        XCTAssertEqual(
+            Glance.displayError("Rate limited by the usage endpoint (HTTP 429)"),
+            "Rate limited by the usage endpoint (HTTP 429)"
+        )
+    }
 }

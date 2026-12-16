@@ -548,31 +548,27 @@ struct SettingsView: View {
 
     // MARK: - Status Helpers
 
-    private var claudePill: (text: String, tone: StatusPill.Tone) {
-        if let quota = store.snapshot.quotas[.claude] {
-            if quota.hasWindows {
+    private func cliPill(for kind: ProviderKind) -> (text: String, tone: StatusPill.Tone) {
+        guard let quota = store.snapshot.quotas[kind] else {
+            return ("Not detected", .neutral)
+        }
+        if Glance.isAuthFailure(quota.error) {
+            let label = quota.error?.localizedCaseInsensitiveContains("expired") == true ? "Expired" : "Needs sign-in"
+            return (label, .warning)
+        }
+        if quota.hasWindows {
+            if quota.isCurrent(now: Date(), maxAge: store.quotaMaxAge) {
                 let badge = PlanQuota.sanitizedBadgeName(quota.planName).map { " (\($0.uppercased()))" } ?? ""
                 return ("Connected\(badge)", .connected)
             }
-            if quota.error?.localizedCaseInsensitiveContains("re-connect") == true {
-                return ("Expired", .warning)
-            }
+            return ("Outdated", .warning)
         }
         return ("Not detected", .neutral)
     }
 
-    private var codexPill: (text: String, tone: StatusPill.Tone) {
-        if let quota = store.snapshot.quotas[.codex] {
-            if quota.hasWindows {
-                let badge = PlanQuota.sanitizedBadgeName(quota.planName).map { " (\($0.uppercased()))" } ?? ""
-                return ("Connected\(badge)", .connected)
-            }
-            if quota.error?.localizedCaseInsensitiveContains("expired") == true {
-                return ("Expired", .warning)
-            }
-        }
-        return ("Not detected", .neutral)
-    }
+    private var claudePill: (text: String, tone: StatusPill.Tone) { cliPill(for: .claude) }
+
+    private var codexPill: (text: String, tone: StatusPill.Tone) { cliPill(for: .codex) }
 
     private func geminiConnection(now: Date) -> GeminiConnection {
         GeminiConnection(quota: store.snapshot.quotas[.gemini], saved: store.hasKey(.gemini) || store.hasGeminiOAuth,

@@ -54,6 +54,8 @@ enum ScreenshotRenderer {
 
         guard let expanded = composePopoverScene(store: .sample(low: true), appearance: aqua, expanded: .claude),
               writePNG(expanded, to: dirURL.appendingPathComponent("popover-expanded.png").path) else { return false }
+        guard let authError = composePopoverScene(store: .sampleAuthError(), appearance: darkAqua, expanded: .claude),
+              writePNG(authError, to: dirURL.appendingPathComponent("popover-auth-error-dark.png").path) else { return false }
         guard let insights = composePopoverScene(store: .sample(), appearance: darkAqua, expanded: .codex, insights: true),
               writePNG(insights, to: dirURL.appendingPathComponent("insights.png").path) else { return false }
         let paused = UsageStore.sample()

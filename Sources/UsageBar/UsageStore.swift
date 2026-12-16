@@ -151,8 +151,7 @@ final class UsageStore: ObservableObject {
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                guard let self, self.hasKey(.gemini) else { return }
-                self.refresh(reason: "gemini-wake")
+                self?.refresh(reason: "wake")
             }
             .store(in: &cancellables)
         scheduleTimer()
@@ -282,7 +281,7 @@ final class UsageStore: ObservableObject {
     }
 
     func refresh(reason: String) {
-        let forceQuota = (reason == "manual" || reason == "key-saved" || reason == "key-removed" || reason == "gemini-chrome-import")
+        let forceQuota = (reason == "manual" || reason == "wake" || reason == "key-saved" || reason == "key-removed" || reason == "gemini-chrome-import")
         guard !isScanning else {
             if forceQuota {
                 pendingForceRefreshReason = reason
@@ -292,12 +291,12 @@ final class UsageStore: ObservableObject {
         isScanning = true
         let previous = RollupCache.load()
         // The usage endpoints rate limit aggressive polling, so automatic refreshes
-        // inside the cooldown reuse the last reading. Manual and credential-change
+        // inside the cooldown reuse the last reading. Manual, wake, and credential-change
         // refreshes bypass the 120s cooldown while still respecting 429 backoff.
         let now = Date()
-        let cooldown = reason == "provider-due" || reason == "gemini-wake" || (!forceQuota && now.timeIntervalSince(lastQuotaFetch ?? .distantPast) < 120)
+        let cooldown = reason == "provider-due" || (!forceQuota && now.timeIntervalSince(lastQuotaFetch ?? .distantPast) < 120)
         var requested = cooldown ? providerRefresh.due(at: now) : Set(ProviderKind.allCases)
-        if geminiSessionChanged || reason == "gemini-wake" { requested.insert(.gemini) }
+        if geminiSessionChanged { requested.insert(.gemini) }
         let targets = requested.filter { !providerRefresh.rateLimited($0, at: now) }
         let existingQuotas = snapshot.quotas
         let existingBalances = balances
@@ -503,6 +502,7 @@ final class UsageStore: ObservableObject {
             guard let error = quota?.error, !error.isEmpty else { return false }
             return error.localizedCaseInsensitiveContains("re-connect")
                 || error.localizedCaseInsensitiveContains("expired")
+                || error.localizedCaseInsensitiveContains("keychain")
                 || error.localizedCaseInsensitiveContains("rate limited")
                 || error.localizedCaseInsensitiveContains("rejected")
                 || error.localizedCaseInsensitiveContains("http")
@@ -886,6 +886,52 @@ extension UsageStore {
         store.modelPulses = [:]
         store.burn = nil
         store.configuredKeys = []
+        return store
+    }
+
+    /// A single-provider store reproducing a stale Claude auth-error state
+    /// (Keychain denied with a 10h-old cached reading), used for visual QA.
+    static func sampleAuthError() -> UsageStore {
+        let store = UsageStore(loadCaches: false)
+        let now = Date()
+        var snapshot = UsageSnapshot()
+        snapshot.quotas[.claude] = PlanQuota(
+            provider: .claude,
+            planName: "MAX",
+            windows: [
+                QuotaWindow(
+                    id: "five_hour",
+                    label: "5-hour",
+                    usedPercent: 17,
+                    windowSeconds: 5 * 3600,
+                    resetsAt: now.addingTimeInterval(-5 * 3600)
+                ),
+                QuotaWindow(
+                    id: "seven_day",
+                    label: "Weekly",
+                    usedPercent: 94,
+                    windowSeconds: 7 * 86400,
+                    resetsAt: now.addingTimeInterval(2 * 86400 + 10 * 3600)
+                )
+            ],
+            fetchedAt: now.addingTimeInterval(-10 * 3600),
+            source: .live,
+            error: "Keychain denied access to Claude Code — click Retry or sign in again — showing last reading"
+        )
+        snapshot.scannedAt = now
+        store.snapshot = snapshot
+        store.lastUpdatedAt = now.addingTimeInterval(-10 * 3600)
+        store.balances = [:]
+        store.burn = nil
+        store.configuredKeys = []
+        store.modelPulses = [
+            .claude: ModelPulseReading(
+                provider: .claude,
+                status: .green,
+                verdict: "Looking solid",
+                summary: "Mostly smooth sailing — just a couple isolated gripes, nothing unusual."
+            )
+        ]
         return store
     }
 }

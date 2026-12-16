@@ -63,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Timer.publish(every: 30, on: .main, in: .common).autoconnect()
             .sink { [weak self] _ in self?.updateStatusItem() }
             .store(in: &cancellables)
-        store.$snapshot.combineLatest(store.$modelPulses, store.$advisor)
+        store.$snapshot.combineLatest(store.$modelPulses, store.$advisor, store.$balances)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.updateStatusItem() }
             .store(in: &cancellables)
