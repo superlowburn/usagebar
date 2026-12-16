@@ -98,8 +98,8 @@ struct PopoverView: View {
             if insights {
                 usageSection
                 Divider()
-            } else if !rows.isEmpty {
-                PickView(store: store, rows: rows, now: now, explaining: $explaining)
+            } else if !rows.isEmpty, rows.count >= 2 || store.advisor.ranked(rows, now: now).isEmpty {
+                PickView(store: store, rows: rows, now: now, explaining: $explaining, openSettings: providersAction)
             }
             cardStack(rows, now: now)
             footer
@@ -167,6 +167,9 @@ struct PopoverView: View {
 
     @ViewBuilder
     private func cardStack(_ rows: [Glance], now: Date) -> some View {
+        let topBannerBrokenKind: ProviderKind? = (!insights && store.advisor.ranked(rows, now: now).isEmpty)
+            ? rows.first(where: \.needsReconnect)?.id
+            : nil
         if rows.isEmpty {
             emptyStateCard.padding(12)
         } else {
@@ -180,16 +183,6 @@ struct PopoverView: View {
                 }
                 if expanded == kind {
                     VStack(alignment: .leading, spacing: 9) {
-                        if !insights {
-                            BreakButton(store: store, kind: kind, now: now)
-                        }
-                        if let pulse {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Link("IsItLobotomized · " + (kind == .codex ? "ChatGPT & Codex" : kind.displayName) + " ↗", destination: LoboPulseClient.siteURL)
-                                    .fontWeight(.semibold)
-                                Text(pulse.summary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            }.font(.caption).help(pulse.tooltip)
-                        }
                         if kind == .deepseek {
                             BalanceCardView(balance: store.balances[kind], burn: row.stale ? nil : store.burn,
                                             openSettings: providersAction)
@@ -199,10 +192,31 @@ struct PopoverView: View {
                                           period: period, symbol: store.currencySymbol, now: now,
                                           hasLocalLogs: insights && store.snapshot.activities[kind]?.sourceFiles ?? 0 > 0,
                                           openSettings: providersAction,
-                                          geminiRetry: store.retryStatus(.gemini, now: now))
+                                          geminiRetry: store.retryStatus(.gemini, now: now),
+                                          isStale: row.stale,
+                                          onRetry: { store.refresh(reason: "manual") },
+                                          hideErrorBanner: topBannerBrokenKind == kind)
+                        }
+                        if let pulse {
+                            if pulse.signalStatus == .green {
+                                Text("Community status: \(pulse.summary)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .help(pulse.tooltip)
+                            } else {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Link("Is It Lobotomized? · " + (kind == .codex ? "ChatGPT & Codex" : kind.displayName) + " ↗", destination: LoboPulseClient.siteURL)
+                                        .fontWeight(.semibold)
+                                    Text(pulse.summary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                }.font(.caption).help(pulse.tooltip)
+                            }
+                        }
+                        if !insights && (store.advisor.onBreak(kind, now: now) || (rows.count >= 2 && !row.stale)) {
+                            BreakButton(store: store, kind: kind, now: now)
                         }
                     }
-                    .padding(.leading, 54).padding(.trailing, 16).padding(.bottom, 14)
+                    .padding(.top, 5).padding(.leading, 54).padding(.trailing, 16).padding(.bottom, 14)
                 }
             }
         }
@@ -271,16 +285,26 @@ struct PopoverView: View {
         .help("Local CLI logs · estimated cost")
     }
 
-    @ViewBuilder
     private var footer: some View {
-        if let error = store.lastError {
-            Text(error)
-                .font(.system(size: 10))
-                .foregroundStyle(.red)
-                .lineLimit(2)
-                .padding(.horizontal, 14)
-                .padding(.top, hasAnyLocalLogs ? 0 : 2)
-                .padding(.bottom, 8)
+        VStack(spacing: 0) {
+            Divider().opacity(0.5)
+            HStack(alignment: .center, spacing: 8) {
+                if let error = store.lastError {
+                    Text(error)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Link("Is It Lobotomized? ↗", destination: LoboPulseClient.siteURL)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .help("Check live community reports at isitlobotomized.automadic.ai")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
         }
     }
 
@@ -295,6 +319,26 @@ private struct ProviderRow: View {
     let paused: Bool
     let toggle: () -> Void
     @State private var hovering = false
+
+    private var showsSubtitle: Bool {
+        if row.deadline != nil && row.reset != nil && row.left != 0 {
+            return false
+        }
+        return row.needsReconnect || row.left.map({ $0 > 25 }) != true || row.alert != nil || row.stale
+    }
+
+    private var tooltipText: String {
+        if row.stale {
+            return row.value == "—" ? "Expand to retry or reconnect" : "Last known reading — expand to retry or reconnect"
+        }
+        if !showsSubtitle {
+            return row.subtitle
+        }
+        if let reset = row.reset {
+            return "Resets " + reset.formatted(date: .abbreviated, time: .shortened)
+        }
+        return ""
+    }
 
     var body: some View {
         Button(action: toggle) {
@@ -330,6 +374,8 @@ private struct ProviderRow: View {
                     .fixedSize()
                     if let left = row.left {
                         CapacityTicks(left: left, color: left <= 20 ? ProviderTheme.severity(left) : Color.primary.opacity(0.45))
+                    } else if let lastKnown = row.lastKnownLeft {
+                        CapacityTicks(left: lastKnown, color: Color.primary.opacity(0.22))
                     }
                 }
                 Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
@@ -341,7 +387,7 @@ private struct ProviderRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(row.subtitle)
+        .help(tooltipText)
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
     }
 }
@@ -380,45 +426,56 @@ struct QuotaCardView: View {
     let hasLocalLogs: Bool
     let openSettings: () -> Void
     let geminiRetry: String?
+    var isStale: Bool = false
+    var onRetry: (() -> Void)? = nil
+    var hideErrorBanner: Bool = false
 
     private var isGeminiExpired: Bool {
         kind == .gemini && (quota?.error?.localizedCaseInsensitiveContains("expired") == true)
     }
 
+    private var isConnectionPromptError: Bool {
+        guard let error = quota?.error else { return false }
+        return error == "Add key in Settings"
+            || (kind == .gemini && error == GeminiWebClient.missingSession)
+    }
+
+    private var topError: String? {
+        guard let raw = quota?.error, raw != "token refreshed", !isConnectionPromptError else {
+            return nil
+        }
+        return Glance.displayError(raw)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if !hideErrorBanner {
+                if isGeminiExpired {
+                    if let geminiRetry {
+                        Label(geminiRetry, systemImage: "arrow.clockwise")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        errorBanner(topError ?? "Session expired", rawError: quota?.error)
+                    }
+                } else if let topError {
+                    errorBanner(topError, rawError: quota?.error)
+                }
+            }
+
             if let badge = PlanQuota.sanitizedBadgeName(quota?.planName) {
                 Text(badge.uppercased()).font(.caption.bold()).foregroundStyle(.secondary)
             }
-            if isGeminiExpired {
-                if let geminiRetry {
-                    Label(geminiRetry, systemImage: "arrow.clockwise").font(.caption)
-                } else {
-                    inlineFixRow(message: "Session expired", buttonTitle: "Settings", action: openSettings)
-                }
-            } else if let quota, !quota.windows.isEmpty {
+
+            if let quota, !quota.windows.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(quota.windows) { window in
                         windowRow(window)
                     }
                 }
-                if let error = quota.error, !error.isEmpty, error != "token refreshed" {
-                    Text(error)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else if let error = quota?.error,
-                      error == "Add key in Settings"
-                        || (kind == .gemini && error == GeminiWebClient.missingSession)
-                        || (kind == .minimax && error.localizedCaseInsensitiveContains("rejected")) {
+            } else if isConnectionPromptError, let error = quota?.error {
                 connectionRow(kind == .gemini ? "Not connected yet" : error)
-            } else if let quota, let error = quota.error, !error.isEmpty {
-                Text(error)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
+            } else if !isGeminiExpired && topError == nil {
                 Text("Checking limit…")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
@@ -435,20 +492,39 @@ struct QuotaCardView: View {
         }
     }
 
-    private func inlineFixRow(message: String, buttonTitle: String, action: @escaping () -> Void) -> some View {
-        HStack(spacing: 8) {
+    private func errorBanner(_ message: String, rawError: String?) -> some View {
+        let settingsFirst = Glance.isAuthFailure(rawError) && (kind == .gemini || kind == .minimax || kind == .deepseek)
+        return VStack(alignment: .leading, spacing: 6) {
             Text(message)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.orange)
-            Spacer()
-            Button(buttonTitle, action: action)
-                .font(.system(size: 10, weight: .semibold))
-                .controlSize(.mini)
-                .buttonStyle(.borderedProminent)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                if settingsFirst {
+                    Button("Settings…", action: openSettings)
+                        .controlSize(.mini)
+                        .buttonStyle(.bordered)
+                    if let onRetry {
+                        Button("Retry", action: onRetry)
+                            .controlSize(.mini)
+                            .buttonStyle(.bordered)
+                    }
+                } else {
+                    if let onRetry {
+                        Button("Retry", action: onRetry)
+                            .controlSize(.mini)
+                            .buttonStyle(.bordered)
+                    }
+                    Button("Settings…", action: openSettings)
+                        .controlSize(.mini)
+                        .buttonStyle(.bordered)
+                }
+            }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.orange.opacity(0.12)))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.08)))
     }
 
     private func connectionRow(_ message: String) -> some View {
@@ -465,7 +541,14 @@ struct QuotaCardView: View {
     }
 
     private func windowRow(_ window: QuotaWindow) -> some View {
-        let color = ProviderTheme.severity(window.leftPercent)
+        let isResetDue = window.resetsAt.map { Countdown.short(until: $0, now: now) == "due" } ?? false
+        let isDimmed = isStale || isResetDue
+        let barColor: Color = isDimmed
+            ? Color.secondary.opacity(0.45)
+            : (window.leftPercent <= 20 ? ProviderTheme.severity(window.leftPercent) : Color.primary.opacity(0.45))
+        let textColor: Color = isDimmed
+            ? .secondary
+            : (window.leftPercent <= 20 ? ProviderTheme.severity(window.leftPercent) : .primary)
         let fraction = max(0.0, min(1.0, window.leftPercent / 100.0))
         let isEmpty = window.leftPercent == 0
         let labelText = isEmpty ? "\(window.displayLabel) · Limit reached" : window.displayLabel
@@ -478,18 +561,18 @@ struct QuotaCardView: View {
             HStack(spacing: 8) {
                 Text(labelText)
                     .font(.system(size: 11))
-                    .foregroundStyle(isEmpty ? color : .secondary)
+                    .foregroundStyle(isEmpty && !isDimmed ? textColor : .secondary)
                 Spacer(minLength: 4)
-                Text("\(QuotaSummary.percentText(window.leftPercent)) left")
+                Text("\(Glance.percentText(window.leftPercent)) left")
                     .font(.system(size: 11.5, weight: .bold))
-                    .foregroundStyle(color)
+                    .foregroundStyle(textColor)
                     .monospacedDigit()
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.09))
                     Capsule()
-                        .fill(color)
+                        .fill(barColor)
                         .frame(width: geo.size.width * fraction)
                 }
             }
@@ -625,8 +708,8 @@ struct BalanceCardView: View {
                             .controlSize(.mini)
                             .buttonStyle(.bordered)
                     }
-                } else {
-                    Text(error)
+                } else if let cleanError = Glance.displayError(error) {
+                    Text(cleanError)
                         .font(.system(size: 10.5))
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)

@@ -3,7 +3,7 @@ import Foundation
 extension PlanQuota {
     var reliable: Bool { isLive && (error == nil || error == "token refreshed") }
 
-    func isCurrent(now: Date, maxAge: TimeInterval) -> Bool {
+    public func isCurrent(now: Date, maxAge: TimeInterval) -> Bool {
         reliable && hasWindows && now.timeIntervalSince(fetchedAt) <= maxAge &&
             windows.allSatisfy { ($0.resetsAt ?? .distantFuture) > now }
     }
@@ -48,6 +48,7 @@ public struct Glance: Identifiable {
     public var alert: String?
     public var canSuggest = false
     public var left: Double?
+    public var lastKnownLeft: Double?
     public var deadline: Date?
     public var reset: Date?
     public var windowKey: String?
@@ -105,8 +106,9 @@ public struct Glance: Identifiable {
         if let date = risk?.date, date.timeIntervalSince(now) < 1 { risk = nil }
         let window = risk?.window ?? tightest
         let percent = window.leftPercent
-        value = (percent < 1 && percent > 0 ? "<1%" : String(format: "%.0f%%", percent)) + " left"
+        value = Self.percentText(percent) + " left"
         if stale {
+            lastKnownLeft = percent
             subtitle = "Last known · " + Format.relative(quota.fetchedAt, now: now)
             return
         }
@@ -127,11 +129,36 @@ public struct Glance: Identifiable {
         canSuggest = pulse == .green && alert == nil && risk == nil && tightest.leftPercent > 20
     }
 
-    static func isAuthFailure(_ error: String?) -> Bool {
+    public static func percentText(_ left: Double) -> String {
+        left > 0 && left < 1 ? "<1%" : String(format: "%.0f%%", left)
+    }
+
+    public static func isAuthFailure(_ error: String?) -> Bool {
         guard let error, !error.isEmpty else { return false }
-        return error.localizedCaseInsensitiveContains("expired")
-            || error.localizedCaseInsensitiveContains("re-connect")
-            || error.localizedCaseInsensitiveContains("key rejected")
+        let markers = [
+            "expired",
+            "re-connect",
+            "key rejected",
+            "invalid api key",
+            "not signed in",
+            "no claude code credentials",
+            "no ~/.codex/auth.json",
+            "keychain"
+        ]
+        return markers.contains { error.localizedCaseInsensitiveContains($0) }
+    }
+
+    public static func displayError(_ error: String?) -> String? {
+        guard var text = error?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+            return nil
+        }
+        let suffix = " — showing last reading"
+        while text.hasSuffix(suffix) {
+            text.removeLast(suffix.count)
+            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if text == "— showing last reading" { return nil }
+        return text.isEmpty ? nil : text
     }
 }
 

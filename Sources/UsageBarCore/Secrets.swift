@@ -30,24 +30,50 @@ enum SecureFile {
 enum Shell {
     @discardableResult
     static func run(_ path: String, _ arguments: [String], stdin: Data? = nil) -> (status: Int32, out: Data) {
+        let result = runCapturingStderr(path, arguments, stdin: stdin)
+        return (result.status, result.out)
+    }
+
+    @discardableResult
+    static func runCapturingStderr(_ path: String, _ arguments: [String], stdin: Data? = nil) -> (status: Int32, out: Data, err: Data) {
+        final class DataBox: @unchecked Sendable {
+            var data = Data()
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         let out = Pipe()
+        let err = Pipe()
         process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        if let stdin {
-            let input = Pipe()
-            process.standardInput = input
-            do { try process.run() } catch { return (-1, Data()) }
-            input.fileHandleForWriting.write(stdin)
-            try? input.fileHandleForWriting.close()
-        } else {
-            do { try process.run() } catch { return (-1, Data()) }
+        process.standardError = err
+        let inputPipe: Pipe? = stdin != nil ? Pipe() : nil
+        if let inputPipe {
+            process.standardInput = inputPipe
         }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
+        do { try process.run() } catch { return (-1, Data(), Data()) }
+
+        let outBox = DataBox()
+        let errBox = DataBox()
+        let group = DispatchGroup()
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            outBox.data = out.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            errBox.data = err.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        if let stdin, let inputPipe {
+            inputPipe.fileHandleForWriting.write(stdin)
+            try? inputPipe.fileHandleForWriting.close()
+        }
+
+        group.wait()
         process.waitUntilExit()
-        return (process.terminationStatus, data)
+        return (process.terminationStatus, outBox.data, errBox.data)
     }
 }
 
@@ -81,13 +107,26 @@ public struct ClaudeCredentials: Sendable {
     public var rateLimitTier: String?
 }
 
+public enum ClaudeAuthStorage: Sendable, Equatable {
+    case keychain(account: String?)
+    case file(URL)
+}
+
+public enum ClaudeAuthLoadResult {
+    case loaded(credentials: ClaudeCredentials, storage: ClaudeAuthStorage, raw: [String: Any])
+    case keychainDenied(status: Int32)
+    case missing
+}
+
 public enum ClaudeAuth {
     public static let service = "Claude Code-credentials"
 
-    public static func load() -> (credentials: ClaudeCredentials, account: String?, raw: [String: Any])? {
-        let result = Shell.run("/usr/bin/security", ["find-generic-password", "-s", service, "-w"])
-        guard result.status == 0 else { return nil }
-        guard let object = try? JSONSerialization.jsonObject(with: result.out) as? [String: Any],
+    public static var defaultCredentialsFileURL: URL {
+        Paths.home.appendingPathComponent(".claude/.credentials.json")
+    }
+
+    public static func parseCredentials(_ data: Data) -> (credentials: ClaudeCredentials, raw: [String: Any])? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let oauth = object["claudeAiOauth"] as? [String: Any],
               let access = oauth["accessToken"] as? String, !access.isEmpty else { return nil }
 
@@ -104,7 +143,51 @@ public enum ClaudeAuth {
             subscriptionType: oauth["subscriptionType"] as? String,
             rateLimitTier: oauth["rateLimitTier"] as? String
         )
-        return (credentials, accountName(), object)
+        return (credentials, object)
+    }
+
+    public static func loadFromFile(_ url: URL = defaultCredentialsFileURL) -> (credentials: ClaudeCredentials, storage: ClaudeAuthStorage, raw: [String: Any])? {
+        guard let data = try? Data(contentsOf: url),
+              let parsed = parseCredentials(data) else { return nil }
+        return (parsed.credentials, .file(url), parsed.raw)
+    }
+
+    public static func loadResult(fileURL: URL = defaultCredentialsFileURL) -> ClaudeAuthLoadResult {
+        let result = Shell.runCapturingStderr("/usr/bin/security", ["find-generic-password", "-s", service, "-w"])
+        if result.status == 0, let parsed = parseCredentials(result.out) {
+            return .loaded(
+                credentials: parsed.credentials,
+                storage: .keychain(account: accountName()),
+                raw: parsed.raw
+            )
+        }
+        if let file = loadFromFile(fileURL) {
+            return .loaded(
+                credentials: file.credentials,
+                storage: file.storage,
+                raw: file.raw
+            )
+        }
+        if result.status != 0 {
+            let deniedStatuses: Set<Int32> = [36, 51, 128]
+            if deniedStatuses.contains(result.status)
+                || Shell.run("/usr/bin/security", ["find-generic-password", "-s", service]).status == 0 {
+                return .keychainDenied(status: result.status)
+            }
+        }
+        return .missing
+    }
+
+    public static func load() -> (credentials: ClaudeCredentials, account: String?, raw: [String: Any])? {
+        guard case .loaded(let credentials, let storage, let raw) = loadResult() else {
+            return nil
+        }
+        switch storage {
+        case .keychain(let account):
+            return (credentials, account, raw)
+        case .file:
+            return (credentials, nil, raw)
+        }
     }
 
     /// Reads the account name without the secret so updates can target the same item.
@@ -137,6 +220,23 @@ public enum ClaudeAuth {
         guard command.utf8.count <= 4000 else { return false }
         let result = Shell.run("/usr/bin/security", ["-i"], stdin: Data(command.utf8))
         return result.status == 0
+    }
+
+    public static func save(_ object: [String: Any], to storage: ClaudeAuthStorage) -> Bool {
+        switch storage {
+        case .keychain(let account):
+            return save(object, account: account)
+        case .file(let url):
+            guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .prettyPrinted]) else {
+                return false
+            }
+            do {
+                try SecureFile.writeAtomic0600(data, to: url)
+                return true
+            } catch {
+                return false
+            }
+        }
     }
 
     public static func withRefreshedTokens(

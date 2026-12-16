@@ -26,13 +26,25 @@ public enum ClaudeQuotaClient {
     static let clientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 
     public static func fetch() async -> PlanQuota {
-        guard var loaded = ClaudeAuth.load() else {
+        var loaded: (credentials: ClaudeCredentials, storage: ClaudeAuthStorage, raw: [String: Any])
+        switch ClaudeAuth.loadResult() {
+        case .loaded(let credentials, let storage, let raw):
+            loaded = (credentials, storage, raw)
+        case .keychainDenied:
             return PlanQuota(
                 provider: .claude,
                 planName: nil,
                 windows: [],
                 source: .unavailable,
-                error: "No Claude Code credentials in Keychain — open Claude Code once"
+                error: "Keychain denied access to Claude Code — click Retry or sign in again"
+            )
+        case .missing:
+            return PlanQuota(
+                provider: .claude,
+                planName: nil,
+                windows: [],
+                source: .unavailable,
+                error: "Claude Code not signed in — open Claude Code once"
             )
         }
         var refreshedNote: String?
@@ -117,11 +129,11 @@ public enum ClaudeQuotaClient {
     }
 
     enum RefreshOutcome {
-        case success((credentials: ClaudeCredentials, account: String?, raw: [String: Any]))
+        case success((credentials: ClaudeCredentials, storage: ClaudeAuthStorage, raw: [String: Any]))
         case failure(String)
     }
 
-    static func refresh(_ loaded: (credentials: ClaudeCredentials, account: String?, raw: [String: Any])) async -> RefreshOutcome {
+    static func refresh(_ loaded: (credentials: ClaudeCredentials, storage: ClaudeAuthStorage, raw: [String: Any])) async -> RefreshOutcome {
         guard let refreshToken = loaded.credentials.refreshToken, !refreshToken.isEmpty else {
             return .failure("no refresh token stored")
         }
@@ -151,8 +163,13 @@ public enum ClaudeQuotaClient {
                 refreshToken: newRefresh,
                 expiresIn: expiresIn
             )
-            guard ClaudeAuth.save(updated, account: loaded.account) else {
-                return .failure("refreshed token could not be written to Keychain")
+            guard ClaudeAuth.save(updated, to: loaded.storage) else {
+                let target: String
+                switch loaded.storage {
+                case .keychain: target = "Keychain"
+                case .file: target = "credentials file"
+                }
+                return .failure("refreshed token could not be written to \(target)")
             }
             let credentials = ClaudeCredentials(
                 accessToken: access,
@@ -161,7 +178,7 @@ public enum ClaudeQuotaClient {
                 subscriptionType: loaded.credentials.subscriptionType,
                 rateLimitTier: loaded.credentials.rateLimitTier
             )
-            return .success((credentials, loaded.account, updated))
+            return .success((credentials, loaded.storage, updated))
         } catch {
             return .failure("refresh request failed")
         }
