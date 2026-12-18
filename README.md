@@ -45,7 +45,9 @@ Requires **macOS 14 (Sonoma) or newer**.
 
 - **Claude:** Works automatically if you're signed into Claude Code on your Mac.
 - **ChatGPT / Codex:** Works automatically if you're signed into Codex on your Mac.
-- **Gemini** *(optional)*: In **Settings → Providers → Gemini**, use **Manual setup** without Full Disk Access, or **Connect from Chrome** for a one-time import. UsageBar renews the saved session in the background and checks it after wake. If renewal fails, it retries after 30 seconds and 2 minutes without reading Chrome. A revoked Google session still requires a new sign-in.
+- **Gemini** *(optional)*: In **Settings → Providers → Gemini**, click **Set up Chrome companion**. In the Chrome profile you use for Gemini, open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `~/Library/Application Support/UsageBar/Gemini Companion`. Install in one profile only.
+  - Leave the dedicated Antigravity tab pinned. Sign in there if asked. While idle in the background it refreshes every 2–3 minutes. Closing it pauses sync until Chrome restarts or you click the extension. UsageBar marks old readings stale.
+  - The extension sends only Gemini quota fractions, window lengths and reset times to UsageBar via Chrome Native Messaging. It has no cookie permission and needs no Full Disk Access. The first reading replaces session polling. To switch back, turn off **Use Chrome companion** in UsageBar and disable the extension in Chrome.
 - **DeepSeek / MiniMax** *(optional)*: Open **Settings → API keys** and paste your key.
 
 Anything you don't use just stays out of your way.
@@ -91,7 +93,7 @@ swift run                 # run unbundled
 ### Notes & limitations
 - Claude, Codex, Gemini, and MiniMax quota routes use the same internal endpoints their CLIs/web apps use and may rate-limit (`429` backs off 15 minutes and marks the reading `stale`).
 - Token and cost totals reflect **local CLI logs on this Mac only** (not web/mobile chats).
-- **Connect from Chrome** for Gemini temporarily needs Full Disk Access for `UsageBar.app` (can be turned right back off after one import), and stores the imported Google session cookies (`__Secure-1PSID`, `__Secure-1PSIDTS`, `SAPISID`, etc.) in Keychain under `UsageBar-gemini`. If macOS blocks Chrome access again after updating an ad-hoc build, remove UsageBar (`−`) from **Full Disk Access**, re-add (`+`) the running `UsageBar.app`, and relaunch it (toggling off/on preserves the old signature). Enterprise Gemini Code Assist CLI users (`~/.gemini/oauth_creds.json`) connect automatically. When CLI OAuth tokens expire, UsageBar refreshes and updates the existing CLI credentials in place (`0600` for file-backed CLI credentials).
+- **Legacy Gemini setup**: Only the optional one-time Chrome import needs Full Disk Access. It stores the imported session in Keychain. Manual setup and enterprise Gemini CLI OAuth remain available without the extension.
 - MiniMax requires an **M Plan** API key (pay-as-you-go keys do not return quota).
 
 </details>

@@ -462,6 +462,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+if CommandLine.arguments.dropFirst().first == GeminiCompanion.origin {
+    do {
+        try GeminiCompanion.receive(input: .standardInput, output: .standardOutput)
+        exit(0)
+    } catch {
+        exit(1)
+    }
+}
+
+if CommandLine.arguments.dropFirst().first == "--setup-gemini-companion" {
+    do {
+        try GeminiCompanion.install()
+        print(GeminiCompanion.folder.path)
+        exit(0)
+    } catch {
+        print(error.localizedDescription)
+        exit(1)
+    }
+}
+
 MainActor.assumeIsolated {
     if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "--render-screenshot"),
        ProcessInfo.processInfo.arguments.count > index + 1 {

@@ -35,6 +35,7 @@ echo "==> assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$APP_NAME"
+cp -R GeminiCompanion "$APP/Contents/Resources/"
 
 # SwiftPM resource bundle (holds pricing.json)
 for bundle in ".build/$CONFIG"/*.bundle; do

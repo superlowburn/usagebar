@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var savedNote: String?
     @State private var geminiManualInput: String = ""
     @State private var geminiManualError: String?
+    @State private var companionSetup: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -335,6 +336,42 @@ struct SettingsView: View {
         return VStack(alignment: .leading, spacing: 8) {
             ProviderHeaderRow(kind: .gemini, statusText: pill.text, statusTone: pill.tone)
 
+            if store.companionQuota != nil {
+                Toggle("Use Chrome companion", isOn: Binding(
+                    get: { store.usingCompanion }, set: { store.useCompanion($0) }
+                ))
+            }
+            if store.usingCompanion {
+                Label("Chrome · Last synced " + Format.relative(quota?.fetchedAt, now: now), systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption).foregroundStyle(.secondary)
+                if connection != .connected {
+                    Text("Open the UsageBar extension in Chrome. Keep its tab pinned and sign in to Google if asked.")
+                        .font(.caption).fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                HStack {
+                    Button("Set up Chrome companion") {
+                        do {
+                            try GeminiCompanion.install()
+                            NSWorkspace.shared.activateFileViewerSelecting([GeminiCompanion.folder])
+                            companionSetup = "In chrome://extensions, enable Developer mode and click Load unpacked. Press ⇧⌘G and paste the folder path below. Select Gemini Companion, not UsageBar. Keep the sync tab pinned.\n\(GeminiCompanion.folder.path)"
+                        } catch {
+                            companionSetup = "Couldn’t set up the companion. " + error.localizedDescription
+                        }
+                    }.buttonStyle(.borderedProminent)
+                    Text("No Full Disk Access").font(.caption).foregroundStyle(.secondary)
+                }
+                if let companionSetup {
+                    Text(companionSetup).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+                geminiSessionControls(connection: connection, quota: quota, now: now)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func geminiSessionControls(connection: GeminiConnection, quota: PlanQuota?, now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 switch connection {
                 case .connected:
@@ -360,11 +397,7 @@ struct SettingsView: View {
                             .disabled(store.isScanning)
                     }
                 case .disconnected:
-                    Button("Connect from Chrome") {
-                        store.connectGeminiFromChrome()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(store.isConnectingGemini)
+                    Text("Waiting for a Gemini reading").font(.caption).foregroundStyle(.secondary)
                 }
 
                 if store.isConnectingGemini {
@@ -415,10 +448,8 @@ struct SettingsView: View {
 
             DisclosureGroup(connection == .disconnected || connection == .expired ? "Manual setup" : "Manage") {
                 VStack(alignment: .leading, spacing: 8) {
-                    if connection != .disconnected {
-                        Button("Reconnect from Chrome") { store.connectGeminiFromChrome() }
-                            .disabled(store.isConnectingGemini)
-                    }
+                    Button("One-time Chrome import (Full Disk Access)") { store.connectGeminiFromChrome() }
+                        .disabled(store.isConnectingGemini)
                     Text("Copy any request from antigravity.google.com/remote as cURL in Chrome DevTools, then click Use Copied Request.")
                         .font(.caption)
                         .foregroundStyle(.secondary)

@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "UsageBar · Gemini",
+  "description": "Sync Gemini quota percentages and reset times from a dedicated Antigravity tab to UsageBar on this Mac.",
+  "version": "1.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAkDD6BFuE7u1dF+jJp36nFBB4Hse57FQISnr/rfE58gFMDtxs1qUZbcOGKGCczTEgoFazsGIlYc58/J5IXJWkQXUG28RagDNAi/tw2E+pPOiC/asBItpezgWNoxXLuXJLYIQkTmBbYVN1MggRplk28S7QK7rrBUDISqT4c5cJEU9pIqkYFKePuar77fPaxwVshEtFXABg0dQhSx5VED/djWR+uJJHGG6YvCKK3TH/hV0bcwJVDTQT6GWDYKuyyw98/pqgeCrWBy1u/x6j7k222+0AVQcHBvjqObkxRruV7PTB/4xFElIc2BRG1iirBf+8eJwNCIDIjau9T1rGIcAHjQIDAQAB",
+  "permissions": ["nativeMessaging", "alarms"],
+  "host_permissions": ["https://antigravity.google.com/*"],
+  "action": { "default_title": "Open UsageBar’s Gemini sync tab" },
+  "background": { "service_worker": "worker.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://antigravity.google.com/remote?*usagebarSync=1*"],
+      "run_at": "document_start",
+      "js": ["relay.js"]
+    },
+    {
+      "matches": ["https://antigravity.google.com/remote?*usagebarSync=1*"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "js": ["quota.js"]
+    }
+  ]
+}

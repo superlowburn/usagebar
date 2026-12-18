@@ -30,6 +30,7 @@ final class AppSettings: ObservableObject {
     @AppStorage("autoInstallUpdates") var autoInstallUpdates: Bool = false
     @AppStorage("notifyRunway") var notifyRunway: Bool = true
     @AppStorage("notifyDegraded") var notifyDegraded: Bool = true
+    @AppStorage("useGeminiCompanion") var useGeminiCompanion = true
 
     enum LabelMode: String, CaseIterable, Identifiable {
         case alerts
@@ -79,6 +80,8 @@ final class UsageStore: ObservableObject {
     @Published private(set) var geminiConnectError: String?
     @Published private(set) var geminiConnectStatus: String?
     @Published private(set) var geminiNeedsPrivacyAccess = false
+    @Published private(set) var companionQuota: PlanQuota?
+    var usingCompanion: Bool { settings.useGeminiCompanion && companionQuota != nil }
     @Published private(set) var modelPulses: [ProviderKind: ModelPulseReading] = [:]
     @Published private(set) var configuredKeys: Set<ProviderKeyKind> = []
     @Published var selectedSettingsTab: SettingsTab = .general
@@ -147,6 +150,10 @@ final class UsageStore: ObservableObject {
     }
 
     func start() {
+        DistributedNotificationCenter.default().publisher(for: GeminiCompanion.notification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.readCompanion() }
+            .store(in: &cancellables)
         refreshConfiguredKeys()
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .receive(on: RunLoop.main)
@@ -288,6 +295,7 @@ final class UsageStore: ObservableObject {
             }
             return
         }
+        readCompanion()
         isScanning = true
         let previous = RollupCache.load()
         // The usage endpoints rate limit aggressive polling, so automatic refreshes
@@ -301,7 +309,7 @@ final class UsageStore: ObservableObject {
         let existingQuotas = snapshot.quotas
         let existingBalances = balances
         let capturedKeyGen = keyCacheGeneration
-        let refreshGemini = targets.contains(.gemini)
+        let refreshGemini = targets.contains(.gemini) && !usingCompanion
         let refreshBalance = targets.contains(.deepseek)
         geminiSessionChanged = false
         if reason != "provider-due" { refreshPulseIfNeeded(force: forceQuota) }
@@ -332,7 +340,7 @@ final class UsageStore: ObservableObject {
                 var snapshot = UsageSnapshot()
                 snapshot.activities = report.providers
                 for kind in ProviderKind.allCases {
-                    if kind == .gemini && self.geminiSessionChanged {
+                    if kind == .gemini && (self.usingCompanion || self.geminiSessionChanged) {
                         snapshot.quotas[.gemini] = self.snapshot.quotas[.gemini]
                         continue
                     }
@@ -424,15 +432,7 @@ final class UsageStore: ObservableObject {
                 self.lastError = report.error
                 self.isScanning = false
                 self.scheduleProviderRefresh()
-                if !self.isSample && !fetchedQuotas.isEmpty {
-                    let checkRunway = self.settings.notifyRunway
-                    let checkDegraded = self.settings.notifyDegraded && !self.modelPulses.isEmpty
-                    if checkRunway || checkDegraded {
-                        let checkNow = Date()
-                        let pulses = self.livePulses(now: checkNow)
-                        self.onAlertsCheck?(self.glances(now: checkNow), pulses, self.activeProviders(now: checkNow), checkRunway, checkDegraded, checkNow)
-                    }
-                }
+                if !fetchedQuotas.isEmpty { self.checkQuotaAlerts() }
                 NSLog("UsageBar: refreshed (\(reason)) in \(String(format: "%.2f", report.duration))s")
                 if self.geminiSessionChanged {
                     self.pendingForceRefreshReason = nil
@@ -443,6 +443,42 @@ final class UsageStore: ObservableObject {
                 }
             }
         }
+    }
+
+    private func checkQuotaAlerts() {
+        let runway = settings.notifyRunway
+        let degraded = settings.notifyDegraded && !modelPulses.isEmpty
+        guard !isSample, runway || degraded else { return }
+        let now = Date()
+        onAlertsCheck?(glances(now: now), livePulses(now: now), activeProviders(now: now), runway, degraded, now)
+    }
+
+    private func readCompanion() {
+        guard !isSample, let fresh = GeminiCompanion.load(),
+              fresh.fetchedAt > (companionQuota?.fetchedAt ?? .distantPast) else { return }
+        let previous = companionQuota
+        companionQuota = fresh
+        guard settings.useGeminiCompanion else { return }
+        if let previous {
+            quotaHistory[.gemini, default: []].append(previous)
+            quotaHistory[.gemini]?.removeAll { fresh.fetchedAt.timeIntervalSince($0.fetchedAt) > 3600 }
+        } else {
+            quotaHistory[.gemini] = nil
+            providerRefresh.record(.gemini, error: nil, now: Date())
+            scheduleProviderRefresh()
+        }
+        geminiConnectError = nil
+        geminiNeedsPrivacyAccess = false
+        snapshot.quotas[.gemini] = fresh
+        lastUpdatedAt = max(lastUpdatedAt ?? .distantPast, fresh.fetchedAt)
+        checkQuotaAlerts()
+    }
+
+    func useCompanion(_ enabled: Bool) {
+        settings.useGeminiCompanion = enabled
+        companionQuota = nil
+        clearGeminiQuota()
+        refresh(reason: "gemini-session-changed")
     }
 
     private func refreshPulseIfNeeded(force: Bool) {
@@ -583,7 +619,9 @@ final class UsageStore: ObservableObject {
             var row = Glance(kind: kind, quota: quota, previous: previous,
                           balance: balances[kind], burn: burn, pulse: pulse(for: kind, now: now)?.signalStatus,
                           now: now, maxAge: quotaMaxAge)
-            if row.stale, let status = retryStatus(kind, now: now) {
+            if kind == .gemini && usingCompanion && row.stale {
+                row.subtitle = "Last known · Check Chrome sync tab"
+            } else if row.stale, let status = retryStatus(kind, now: now) {
                 row.retrying = true
                 row.needsReconnect = false
                 row.subtitle = row.value == "—" ? status : "Last known · " + status
